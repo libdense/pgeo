@@ -1,0 +1,35 @@
+{
+  "name": "@libdense/pgeo",
+  "version": "1.0.0",
+  "description": "Pure-Softspace sub-meter planetary 3D+T geospatial index, radius/k-NN/geofence engine, and involutory trajectory vault",
+  "type": "module",
+  "license": "Apache-2.0",
+  "bin": {
+    "pgeo": "./bin/pgeo.mjs"
+  },
+  "files": [
+    "bin/pgeo.mjs",
+    "wasm/pgeo.wasm",
+    "include/pgeo_abi.h",
+    "src/pgeo_core.c",
+    "LICENSE",
+    "README.md"
+  ],
+  "scripts": {
+    "verify": "node bin/pgeo.mjs verify",
+    "test": "node bin/pgeo.mjs verify"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "keywords": [
+    "geospatial",
+    "hilbert-curve",
+    "chan-hilbert",
+    "zeckendorf",
+    "geofence",
+    "wasm",
+    "cuda",
+    "pure-softspace"
+  ]
+}

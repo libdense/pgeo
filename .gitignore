@@ -1,0 +1,11 @@
+bin/pgeo
+bin/pgeo_o0
+bin/pgeo_clang
+bin/pgeo_asan
+bin/test_pgeo_adversarial
+bin/test_pgeo_adversarial_asan
+bin/pgeo_gpu_sm86
+bin/pgeo_gpu_sm75.cubin
+*.o
+__pycache__/
+*.pyc
