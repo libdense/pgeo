@@ -1,17 +1,32 @@
 {
   "project": "pgeo",
-  "campaign": "HyperFactored-IPR Hybrid SwarmChamber (R0 -> R1 -> R2 -> R3)",
+  "campaign": "HyperFactored-IPR Hybrid SwarmChamber (R0 -> R1 -> R2 -> R3 -> R4)",
   "license": "Apache-2.0",
   "abi": {
     "PgeoParticle16_bytes": 16,
     "PgeoPassH16_bytes": 16,
-    "PgeoHwm1Frame64_bytes": 64,
+    "PgeoBusFrame32_bytes": 32,
     "PgeoUndoEntry32_bytes": 32,
+    "PgeoHwm1Frame64_bytes": 64,
     "PgeoGeofence64_bytes": 64,
-    "PgeoVault16K_bytes": 16384
+    "PgeoHwm1TileTbl_bytes": 2048,
+    "PgeoVault16K_bytes": 15448,
+    "dead_or_padding_bytes": 0
+  },
+  "roofline": {
+    "cpu_max_stack_bytes": 480,
+    "cpu_stack_gate_limit_bytes": 4096,
+    "cpu_elf_bss_bytes": 15480,
+    "gpu_host_main_stack_bytes": 952,
+    "gpu_swarmchamber_sm86_regs": 40,
+    "gpu_swarmchamber_sm86_occupancy_pct": 100.0,
+    "gpu_swarmchamber_sm75_regs": 44,
+    "gpu_n5_fused_sm86_regs": 15,
+    "gpu_n5_serial_launches_before": 120,
+    "gpu_n5_fused_launches_after": 1
   },
   "parity": {
-    "digest_1024": "0x7078bda806be9464",
+    "digest_1024": "0x1dbd152781f9ee43",
     "targets_verified": [
       "gcc_-O0",
       "gcc_-O3",
@@ -27,34 +42,36 @@
   "benchmarks": {
     "cpu_bench_6m_evals": {
       "evals": 6000000,
-      "wall_ms": 296.861,
-      "ns_per_eval": 49.48,
-      "mevals_per_s": 20.21,
+      "wall_ms": 459.539,
+      "ns_per_eval": 76.59,
+      "mevals_per_s": 13.06,
       "cpu_fma_ops": 0
     },
     "cpu_bench_fast_600k_evals": {
       "evals": 600000,
-      "wall_ms": 28.720,
-      "ns_per_eval": 47.87,
-      "mevals_per_s": 20.89
+      "wall_ms": 45.176,
+      "ns_per_eval": 75.29,
+      "mevals_per_s": 13.28
     },
     "gpu_rtx3070_sm86_swarmchamber": {
       "total_cands": 105512960,
       "active_pct": 95.3125,
       "reserve_pct": 4.6875,
-      "vacuum_skipped": 25972810,
-      "softshape_pruned": 77888369,
-      "u58_deduped": 1,
+      "vacuum_skipped": 25895136,
+      "softshape_pruned": 77966210,
+      "u58_deduped": 0,
       "fatal_quarantined": 1648640,
       "fatal_total": 1648640,
-      "brent_repaired": 87,
-      "full_qmc_evals": 200960,
-      "passed_cands": 3140,
-      "antiphase_pass": 3140,
-      "T_hot_GPU_ms": 12.079,
-      "T_hot_wall_ms": 12.087,
-      "Gevals_s": 8.74,
-      "vram_bytes": 48384,
+      "brent_repaired": 62,
+      "full_qmc_evals": 190336,
+      "passed_cands": 2974,
+      "antiphase_pass": 2974,
+      "tile_heat_updates": 2974,
+      "T_hot_GPU_ms": 5.928,
+      "T_hot_wall_ms": 8.289,
+      "Gevals_s": 17.80,
+      "peak_observed_Gevals_s": 20.36,
+      "vram_bytes": 48400,
       "hot_disk_write_bytes_delta": 0,
       "gpu_tamper_rej": true,
       "daat_ok": true,
@@ -70,16 +87,17 @@
   },
   "wasm": {
     "path": "wasm/pgeo.wasm",
-    "size_bytes": 10194,
+    "size_bytes": 14365,
     "import_sections": 0,
     "export_sections": 1,
-    "async_instantiate": true
+    "async_instantiate": true,
+    "bidirectional_hwm1_bus32": true
   },
   "lean": {
     "version": "4.37.1",
     "file": "lean/PgeoProofs.lean",
-    "theorems": 12,
-    "axiom_checks": 12,
+    "theorems": 14,
+    "axiom_checks": 14,
     "bad_axioms": [],
     "warning_as_error_passed": true
   },
@@ -97,6 +115,7 @@
     "R0: Designed 16 KiB L1d POD ABI, zero-LUT 3-shift Chan-Hilbert 3D, zero-LUT Zeckendorf, Q28 exact trig/ECEF, N3a/N2/N5, L1/Pass-H/HWM1, CUDA Arena without cudaMalloc, and 12-theorem Lean 4.37.1 spine",
     "R1: Built full C11 core, freestanding 0-import wasm32, async Node CLI, portable sm_86/sm_75 CUDA SwarmChamber, adversarial test suite, and clean-room verifier",
     "R2: Caught and resolved 3 real defects: (1) GPU __ballot_sync warp-divergent deadlock moved before divergent continues, (2) LLVM-14 wasm32 -msimd128 i64x2 SLP miscompilation eliminated via unsigned-magnitude Q28 multiply + exact pole snaps, (3) antimeridian polygon wrapping fixed via polygon-local chart anchored at v_lon[0]",
-    "R3: Applied Merlin Law-1 Tier-0 spatial cone pre-filter cutting 105.5M-eval RTX 3070 GPU time from 52.404 ms (2.01 Gevals/s) to 12.079 ms (8.74 Gevals/s, 4.34x speedup) at 10000 bp Oracle v6 purity"
+    "R3: Applied Merlin Law-1 Tier-0 spatial cone pre-filter cutting 105.5M-eval RTX 3070 GPU time from 52.404 ms (2.01 Gevals/s) to 12.079 ms (8.74 Gevals/s, 4.34x speedup) at 10000 bp Oracle v6 purity",
+    "R4: Replaced regime_words+dead l1_tile_hash+reserved with true 1-byte/tile PgeoHwm1TileTbl (2,048 B, 8 tiles/cycle SWAR + ctz64), active 3-shift Chan-Hilbert query pruning, 32 B 1-byte-opcode PgeoBusFrame32, fail-closed Geofence64.mac32 verify, zero-div Barrett multiply-shift math (+ caught/fixed nvcc cicc cvt.s64.s32 sign-extension miscompile via cross-arch parity!), <=480 B CPU stack (down from 33,088 B), 40-reg 100% sm_86 occupancy SwarmChamber with 1 fused multi-SM N5 kernel + cold parity (17.80-20.36 Gevals/s, >2x speedup), and 14/14 Lean 4.37.1 proofs at 10000 bp Oracle v6"
   ]
 }

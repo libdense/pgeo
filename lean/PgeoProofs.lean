@@ -144,4 +144,73 @@ theorem hwm1_monotonic_epoch_no_replay (epoch : Nat) :
 
 #print axioms hwm1_monotonic_epoch_no_replay
 
+/-- 1-byte `PgeoHwm1TileTbl` bit-packing `[1:0]=trit | [4:2]=heat | [7:5]=flux` -/
+def tileBytePack (trit heat flux : Nat) : Nat :=
+  (trit % 4) + 4 * (heat % 8) + 32 * (flux % 8)
+
+def tileByteTrit (b : Nat) : Nat := b % 4
+def tileByteHeat (b : Nat) : Nat := (b / 4) % 8
+def tileByteFlux (b : Nat) : Nat := (b / 32) % 8
+
+/-- 13. 1-Byte `PgeoHwm1TileTbl` Exact Bitfield Roundtrip & Vacuum-Skip Soundness:
+    Every packed 1-byte Highwayman state entry faithfully unpacks `(trit, heat, flux)`,
+    and a zero tile byte (`b = 0`) guarantees `trit = 0 (VACUUM)` and `heat = 0`. -/
+theorem hwm1_tile_tbl_pack_and_vacuum_sound (trit heat flux : Nat)
+    (ht : trit < 4) (hh : heat < 8) (hf : flux < 8) :
+    let b := tileBytePack trit heat flux
+    tileByteTrit b = trit ∧ tileByteHeat b = heat ∧ tileByteFlux b = flux ∧
+    (b = 0 → tileByteTrit b = 0 ∧ tileByteHeat b = 0) := by
+  simp only [tileBytePack, tileByteTrit, tileByteHeat, tileByteFlux]
+  omega
+
+#print axioms hwm1_tile_tbl_pack_and_vacuum_sound
+
+/-- 14. Zero-Division Barrett Multiply-Shift Exactness Soundness:
+    For any divisor `D > 0`, reciprocal `R`, and shift `S` satisfying `2^S ≤ R * D` and
+    `u * (R * D - 2^S) < 2^S`, the division-free multiply-shift `(u * R) / 2^S` equals
+    the exact quotient `u / D`. -/
+theorem barrett_zero_div_sound (u D R S : Nat) (hD : 0 < D)
+    (hLo : 2 ^ S ≤ R * D) (hHi : u * (R * D - 2 ^ S) < 2 ^ S) :
+    (u * R) / (2 ^ S) = u / D := by
+  have hPow : 0 < 2 ^ S := Nat.pow_pos (by decide)
+  have hqLo : (u / D) * D ≤ u := by
+    have hmod := Nat.div_add_mod u D
+    have hcomm : (u / D) * D = D * (u / D) := Nat.mul_comm (u / D) D
+    omega
+  have hqHi : u + 1 ≤ (u / D + 1) * D := by
+    have hmod := Nat.div_add_mod u D
+    have hlt := Nat.mod_lt u hD
+    have hdist : (u / D + 1) * D = D * (u / D) + D := by
+      rw [Nat.add_mul, Nat.one_mul, Nat.mul_comm (u / D) D]
+    omega
+  have hLower : (u / D) * (2 ^ S) ≤ u * R := by
+    calc
+      (u / D) * (2 ^ S) ≤ (u / D) * (R * D) := Nat.mul_le_mul_left (u / D) hLo
+      _ = ((u / D) * D) * R := by rw [Nat.mul_comm R D, Nat.mul_assoc]
+      _ ≤ u * R := Nat.mul_le_mul_right R hqLo
+  have hUpperMul : u * R * D < (u / D + 1) * (2 ^ S) * D := by
+    have hsplit : u * R * D = u * (2 ^ S) + u * (R * D - 2 ^ S) := by
+      rw [Nat.mul_assoc u R D, ← Nat.mul_add]
+      congr 1
+      omega
+    have h1 : u * R * D < (u + 1) * (2 ^ S) := by
+      rw [hsplit, Nat.add_mul, Nat.one_mul]
+      exact Nat.add_lt_add_left hHi (u * 2 ^ S)
+    have h2 : (u + 1) * (2 ^ S) ≤ (u / D + 1) * (2 ^ S) * D := by
+      calc
+        (u + 1) * (2 ^ S) ≤ ((u / D + 1) * D) * (2 ^ S) := Nat.mul_le_mul_right (2 ^ S) hqHi
+        _ = (u / D + 1) * (2 ^ S) * D := by
+          rw [Nat.mul_assoc (u / D + 1) D (2 ^ S), Nat.mul_comm D (2 ^ S), ← Nat.mul_assoc]
+    exact Nat.lt_of_lt_of_le h1 h2
+  have hUpper : u * R < (u / D + 1) * (2 ^ S) := Nat.lt_of_mul_lt_mul_right hUpperMul
+  have hge : u / D ≤ (u * R) / (2 ^ S) := by
+    rw [Nat.le_div_iff_mul_le hPow]
+    exact hLower
+  have hlt : (u * R) / (2 ^ S) < u / D + 1 := by
+    rw [Nat.div_lt_iff_lt_mul hPow]
+    exact hUpper
+  omega
+
+#print axioms barrett_zero_div_sound
+
 end PgeoProofs

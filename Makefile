@@ -14,7 +14,7 @@ CFLAGS_ASAN   := $(CFLAGS_COMMON) -O1 -g -fsanitize=address,undefined -static-li
 
 WASM_FLAGS := --target=wasm32 -O3 -msimd128 -mbulk-memory -fno-builtin -nostdlib \
               -ffp-contract=off -Wall -Wextra -Werror -Iinclude \
-              -Wl,--no-entry -Wl,--export-dynamic -Wl,--gc-sections
+              -Wl,--no-entry -Wl,--export-dynamic -Wl,--gc-sections -Wl,--strip-all
 
 NVCC_FLAGS := -ccbin $(CCBIN) -O3 --fmad=false -Iinclude \
               -Xptxas=-v,--warn-on-local-memory-usage,--warn-on-spills

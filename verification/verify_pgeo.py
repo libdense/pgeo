@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Clean-room verifier for Pure-Softspace `pgeo`.
+"""Clean-room verifier for Pure-Softspace `pgeo` (Round 4 Hardened).
 
 Zero external dependencies, zero assert statements, zero hardcoded user paths.
 Runnable cleanly under `python3 -B -O verification/verify_pgeo.py`.
@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -85,7 +86,7 @@ def check_lean_file(lean_path: Path) -> dict[str, Any]:
         for ax in (a.strip() for a in m.group(1).split(",") if a.strip()):
             if ax not in ALLOWED_LEAN_AXIOMS:
                 bad_axioms.append(ax)
-    ok = (proc.returncode == 0) and (theorems >= 8) and (axiom_checks >= 8) and (len(bad_axioms) == 0)
+    ok = (proc.returncode == 0) and (theorems >= 14) and (axiom_checks >= 14) and (len(bad_axioms) == 0)
     return {
         "ok": ok,
         "rc": proc.returncode,
@@ -95,12 +96,43 @@ def check_lean_file(lean_path: Path) -> dict[str, Any]:
     }
 
 
+def check_cpu_stack_limit() -> dict[str, Any]:
+    gcc = shutil.which("gcc")
+    if not gcc:
+        return {"ok": False, "error": "gcc_not_found"}
+    with tempfile.TemporaryDirectory(prefix="pgeo_stack_") as td:
+        out_core = str(Path(td) / "core_chk")
+        out_adv = str(Path(td) / "adv_chk")
+        p1 = run_cmd([
+            gcc, "-O3", "-std=c11", "-Wall", "-Wextra", "-Werror",
+            "-ffp-contract=off", "-DPGEO_NATIVE_MAIN", "-Wstack-usage=4096",
+            "-Iinclude", "src/pgeo_core.c", "-o", out_core,
+        ])
+        p2 = run_cmd([
+            gcc, "-O3", "-std=c11", "-Wall", "-Wextra", "-Werror",
+            "-ffp-contract=off", "-Wstack-usage=4096",
+            "-Iinclude", "tests/test_pgeo_adversarial.c", "src/pgeo_core.c", "-o", out_adv,
+        ])
+    ok = (p1.returncode == 0) and (p2.returncode == 0)
+    return {
+        "ok": ok,
+        "core_rc": p1.returncode,
+        "adv_rc": p2.returncode,
+        "core_err": p1.stderr.strip(),
+        "adv_err": p2.stderr.strip(),
+    }
+
+
 def main() -> int:
     checks: list[dict[str, Any]] = []
     parities: dict[str, str] = {}
 
     def record(name: str, ok: bool, detail: Any = "") -> None:
         checks.append({"name": name, "ok": bool(ok), "detail": detail})
+
+    # 0. Strict <= 4,096 B CPU stack usage check (-Wstack-usage=4096 -Werror)
+    stack_res = check_cpu_stack_limit()
+    record("cpu_stack_le_4096", stack_res["ok"], stack_res)
 
     # 1. Native binaries (-O0, -O3, Clang -O3, ASan/UBSan)
     native_bins = [
@@ -117,8 +149,13 @@ def main() -> int:
         par = extract_parity(p.stdout)
         if par:
             parities[label] = par
-        record(f"native_{label}", p.returncode == 0 and "PASS" in p.stdout and par is not None,
-               {"rc": p.returncode, "parity": par})
+        ok_bin = (
+            p.returncode == 0
+            and "PASS" in p.stdout
+            and "bus32=256/256" in p.stdout
+            and par is not None
+        )
+        record(f"native_{label}", ok_bin, {"rc": p.returncode, "parity": par})
 
     # 2. Adversarial suites (normal + ASan/UBSan)
     for label, bpath in [("adversarial_o3", ROOT / "bin" / "test_pgeo_adversarial"),
@@ -133,7 +170,7 @@ def main() -> int:
         record(label, p.returncode == 0 and "PASS" in p.stdout and par is not None,
                {"rc": p.returncode, "parity": par})
 
-    # 3. Freestanding 0-import WASM binary + async Node CLI
+    # 3. Freestanding 0-import WASM binary + async bidirectional HWM1/Bus32 Node CLI
     wasm_res = check_wasm_binary(ROOT / "wasm" / "pgeo.wasm")
     record("wasm_zero_imports_and_size", wasm_res["ok"], wasm_res)
 
@@ -143,8 +180,13 @@ def main() -> int:
         par = extract_parity(p_node.stdout)
         if par:
             parities["wasm_node"] = par
-        record("wasm_node_cli_verify", p_node.returncode == 0 and "PASS" in p_node.stdout and par is not None,
-               {"rc": p_node.returncode, "parity": par})
+        ok_node = (
+            p_node.returncode == 0
+            and "PASS" in p_node.stdout
+            and "hwm1_bus32=ok" in p_node.stdout
+            and par is not None
+        )
+        record("wasm_node_cli_verify", ok_node, {"rc": p_node.returncode, "parity": par})
     else:
         record("wasm_node_cli_verify", False, "node_not_found")
 
@@ -158,11 +200,14 @@ def main() -> int:
         if par:
             parities["cuda_sm86"] = par
         m_cands = re.search(r"\btotal_cands=(\d+)\b", p_gpu.stdout)
+        m_tupd = re.search(r"\btile_upd=(\d+)\b", p_gpu.stdout)
         cands = int(m_cands.group(1)) if m_cands else 0
+        tupd = int(m_tupd.group(1)) if m_tupd else 0
         ok_gpu = (
             p_gpu.returncode == 0
             and "PASS" in p_gpu.stdout
             and cands >= 100_000_000
+            and tupd > 0
             and "hot_disk_write_bytes_delta=0" in p_gpu.stdout
             and "n5_memcmp_zero=1" in p_gpu.stdout
             and "gpu_tamper_rej=1" in p_gpu.stdout
@@ -170,7 +215,8 @@ def main() -> int:
             and "ap7b_coupled=1" in p_gpu.stdout
             and par is not None
         )
-        record("cuda_sm86_100m_swarmchamber", ok_gpu, {"rc": p_gpu.returncode, "cands": cands, "parity": par})
+        record("cuda_sm86_100m_swarmchamber", ok_gpu,
+               {"rc": p_gpu.returncode, "cands": cands, "tile_upd": tupd, "parity": par})
     else:
         record("cuda_sm86_100m_swarmchamber", False, "missing:pgeo_gpu_sm86")
 
