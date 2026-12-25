@@ -90,28 +90,6 @@ static int pgeo_find_free_slot(const PgeoVault16K *v, uint32_t *slot_out) {
     return PGEO_ERR_FULL;
 }
 
-static uint8_t pgeo_tile_bump_live(uint8_t cur) {
-    uint8_t trit = pgeo_tile_trit(cur);
-    uint8_t heat = pgeo_tile_heat(cur);
-    uint8_t flux = pgeo_tile_flux(cur);
-    if (trit != PGEO_N3A_GEOFENCE) trit = PGEO_N3A_LIVE_OBJECT;
-    if (heat < 7u) heat++;
-    flux = (uint8_t)((flux + 1u) & 7u);
-    return pgeo_tile_pack(trit, heat, flux);
-}
-
-static uint8_t pgeo_tile_drop_live(uint8_t cur) {
-    uint8_t trit = pgeo_tile_trit(cur);
-    uint8_t heat = pgeo_tile_heat(cur);
-    uint8_t flux = pgeo_tile_flux(cur);
-    if (heat > 0u) heat--;
-    if (heat == 0u && trit == PGEO_N3A_LIVE_OBJECT) {
-        return 0u; /* Return cleanly to N3a VACUUM */
-    }
-    flux = (uint8_t)((flux + 1u) & 7u);
-    return pgeo_tile_pack(trit, heat, flux);
-}
-
 int pgeo_vault_insert(PgeoVault16K *v, const PgeoParticle16 *pt, uint32_t *slot_out) {
     if (!v || !pt) return PGEO_ERR_NULL;
     if (v->wal_depth >= PGEO_WAL_CAP) return PGEO_ERR_WAL_FULL;
@@ -132,28 +110,43 @@ int pgeo_vault_insert(PgeoVault16K *v, const PgeoParticle16 *pt, uint32_t *slot_
     uint64_t old_seal = v->l1_seal;
     uint64_t slot_h = pgeo_l1_slot_hash(slot, pt);
     uint64_t new_seal = old_seal ^ slot_h;
+    uint64_t xor_w0 = old_w0 ^ new_w0;
+    uint64_t xor_w1 = old_w1 ^ new_w1;
+    uint64_t xor_seal = old_seal ^ new_seal;
+    uint64_t occ_bit = 1ULL << (slot & 63u);
 
-    uint8_t prev_ts = pgeo_tile_get_state(v, tile);
+    pgeo_world gw;
+    gw.slot_w0[0]    = old_w0;
+    gw.slot_w1[0]    = old_w1;
+    gw.l1_seal[0]    = old_seal;
+    gw.occ_word[0]   = v->occ_mask[slot >> 6u];
+    gw.live_count[0] = v->live_count;
+    gw.wal_depth[0]  = v->wal_depth;
+    gw.epoch[0]      = v->epoch;
+    gw.tile_state[0] = pgeo_tile_get_state(v, tile);
+    gw.tile_prev[0]  = 0u;
+    pgeo_n5_vault_step(&gw, (int64_t)xor_w0, (int64_t)xor_w1, (int64_t)xor_seal,
+                       (int64_t)occ_bit, 1, 0);
 
     PgeoUndoEntry32 *e = &v->wal[v->wal_depth];
     e->slot_idx            = (uint16_t)slot;
     e->tile_idx            = (uint16_t)tile;
     e->prev_occ            = 0u;
-    e->prev_tile_state     = prev_ts;
+    e->prev_tile_state     = gw.tile_prev[0];
     e->op_kind             = 1u;
     e->prev_old_tile_state = 0u;
-    e->xor_w0              = old_w0 ^ new_w0;
-    e->xor_w1              = old_w1 ^ new_w1;
-    e->xor_l1_seal         = old_seal ^ new_seal;
+    e->xor_w0              = xor_w0;
+    e->xor_w1              = xor_w1;
+    e->xor_l1_seal         = xor_seal;
 
-    v->slots[slot] = *pt;
+    pgeo_words_to_particle(gw.slot_w0[0], gw.slot_w1[0], &v->slots[slot]);
     pgeo_vault_set_h48(v, slot, h0, h1, h2);
-    v->occ_mask[slot >> 6u] |= (1ULL << (slot & 63u));
-    pgeo_tile_set_state(v, tile, pgeo_tile_bump_live(prev_ts));
-    v->l1_seal = new_seal;
-    v->live_count++;
-    v->wal_depth++;
-    v->epoch++;
+    v->occ_mask[slot >> 6u] = gw.occ_word[0];
+    pgeo_tile_set_state(v, tile, gw.tile_state[0]);
+    v->l1_seal    = gw.l1_seal[0];
+    v->live_count = gw.live_count[0];
+    v->wal_depth  = gw.wal_depth[0];
+    v->epoch      = gw.epoch[0];
 
     if (slot_out) *slot_out = slot;
     return PGEO_OK;
@@ -181,77 +174,118 @@ int pgeo_vault_move(PgeoVault16K *v, uint32_t slot_idx, const PgeoParticle16 *ne
 
     uint64_t old_seal = v->l1_seal;
     uint64_t new_seal = old_seal ^ old_slot_h ^ new_slot_h;
+    uint64_t xor_w0 = old_w0 ^ new_w0;
+    uint64_t xor_w1 = old_w1 ^ new_w1;
+    uint64_t xor_seal = old_seal ^ new_seal;
 
     uint8_t prev_new_ts = pgeo_tile_get_state(v, new_tile);
     uint8_t prev_old_ts = pgeo_tile_get_state(v, old_tile);
 
-    PgeoUndoEntry32 *e = &v->wal[v->wal_depth];
-    e->slot_idx            = (uint16_t)slot_idx;
-    e->tile_idx            = (uint16_t)new_tile;
-    e->prev_occ            = 1u;
-    e->prev_tile_state     = prev_new_ts;
-    e->op_kind             = 2u;
-    e->prev_old_tile_state = prev_old_ts;
-    e->xor_w0              = old_w0 ^ new_w0;
-    e->xor_w1              = old_w1 ^ new_w1;
-    e->xor_l1_seal         = old_seal ^ new_seal;
+    pgeo_world gw;
+    gw.slot_w0[0]        = old_w0;
+    gw.slot_w1[0]        = old_w1;
+    gw.l1_seal[0]        = old_seal;
+    gw.occ_word[0]       = v->occ_mask[slot_idx >> 6u];
+    gw.live_count[0]     = v->live_count;
+    gw.wal_depth[0]      = v->wal_depth;
+    gw.epoch[0]          = v->epoch;
+    gw.tile_state[0]     = prev_new_ts;
+    gw.tile_prev[0]      = 0u;
+    gw.old_tile_state[0] = prev_old_ts;
+    gw.old_tile_prev[0]  = 0u;
 
-    v->slots[slot_idx] = *new_pt;
-    pgeo_vault_set_h48(v, slot_idx, new_h0, new_h1, new_h2);
+    PgeoUndoEntry32 *e = &v->wal[v->wal_depth];
+    e->slot_idx    = (uint16_t)slot_idx;
+    e->tile_idx    = (uint16_t)new_tile;
+    e->prev_occ    = 1u;
+    e->xor_w0      = xor_w0;
+    e->xor_w1      = xor_w1;
+    e->xor_l1_seal = xor_seal;
 
     if (old_tile != new_tile) {
-        pgeo_tile_set_state(v, old_tile, pgeo_tile_drop_live(prev_old_ts));
-        pgeo_tile_set_state(v, new_tile, pgeo_tile_bump_live(prev_new_ts));
+        pgeo_n5_move_two_tile(&gw, (int64_t)xor_w0, (int64_t)xor_w1, (int64_t)xor_seal);
+        e->op_kind             = 3u;
+        e->prev_tile_state     = gw.tile_prev[0];
+        e->prev_old_tile_state = gw.old_tile_prev[0];
+        pgeo_tile_set_state(v, old_tile, gw.old_tile_state[0]);
+        pgeo_tile_set_state(v, new_tile, gw.tile_state[0]);
     } else {
-        uint8_t flux = (uint8_t)((pgeo_tile_flux(prev_new_ts) + 1u) & 7u);
-        pgeo_tile_set_state(v, new_tile,
-                            pgeo_tile_pack(pgeo_tile_trit(prev_new_ts),
-                                           pgeo_tile_heat(prev_new_ts), flux));
+        pgeo_n5_vault_step(&gw, (int64_t)xor_w0, (int64_t)xor_w1, (int64_t)xor_seal, 0, 0, 3);
+        e->op_kind             = 2u;
+        e->prev_tile_state     = gw.tile_prev[0];
+        e->prev_old_tile_state = prev_old_ts;
+        pgeo_tile_set_state(v, new_tile, gw.tile_state[0]);
     }
 
-    v->l1_seal = new_seal;
-    v->wal_depth++;
-    v->epoch++;
+    pgeo_words_to_particle(gw.slot_w0[0], gw.slot_w1[0], &v->slots[slot_idx]);
+    pgeo_vault_set_h48(v, slot_idx, new_h0, new_h1, new_h2);
+    v->l1_seal   = gw.l1_seal[0];
+    v->wal_depth = gw.wal_depth[0];
+    v->epoch     = gw.epoch[0];
     return PGEO_OK;
 }
 
-/* N5 Involutory XOR Trajectory Rewind (bit-exact across entire 15,448 B cavity) */
+/* N5 Involutory XOR Trajectory Rewind via synthesized glean *_back laws (0 hand-written inverses) */
 int pgeo_vault_rewind(PgeoVault16K *v, uint32_t steps) {
     if (!v) return PGEO_ERR_NULL;
     if (steps > v->wal_depth) return PGEO_ERR_RANGE;
 
     for (uint32_t s = 0u; s < steps; ++s) {
-        v->wal_depth--;
-        PgeoUndoEntry32 e = v->wal[v->wal_depth];
+        uint32_t top = v->wal_depth - 1u;
+        PgeoUndoEntry32 e = v->wal[top];
         uint32_t slot = (uint32_t)e.slot_idx;
 
         uint64_t cur_w0 = 0ULL, cur_w1 = 0ULL;
         pgeo_particle_to_words(&v->slots[slot], &cur_w0, &cur_w1);
 
-        uint64_t prev_w0 = cur_w0 ^ e.xor_w0;
-        uint64_t prev_w1 = cur_w1 ^ e.xor_w1;
-        pgeo_words_to_particle(prev_w0, prev_w1, &v->slots[slot]);
-
-        pgeo_tile_set_state(v, (uint32_t)e.tile_idx, e.prev_tile_state);
+        pgeo_world gw;
+        gw.slot_w0[0]        = cur_w0;
+        gw.slot_w1[0]        = cur_w1;
+        gw.l1_seal[0]        = v->l1_seal;
+        gw.occ_word[0]       = v->occ_mask[slot >> 6u];
+        gw.live_count[0]     = v->live_count;
+        gw.wal_depth[0]      = v->wal_depth;
+        gw.epoch[0]          = v->epoch;
+        gw.tile_state[0]     = pgeo_tile_get_state(v, (uint32_t)e.tile_idx);
+        gw.tile_prev[0]      = e.prev_tile_state;
+        gw.old_tile_state[0] = 0u;
+        gw.old_tile_prev[0]  = e.prev_old_tile_state;
 
         if (e.prev_occ == 0u) {
-            v->occ_mask[slot >> 6u] &= ~(1ULL << (slot & 63u));
+            uint64_t occ_bit = 1ULL << (slot & 63u);
+            pgeo_n5_vault_step_back(&gw, (int64_t)e.xor_w0, (int64_t)e.xor_w1,
+                                    (int64_t)e.xor_l1_seal, (int64_t)occ_bit, 1, 0);
+            pgeo_words_to_particle(gw.slot_w0[0], gw.slot_w1[0], &v->slots[slot]);
+            v->occ_mask[slot >> 6u] = gw.occ_word[0];
             pgeo_vault_set_h48(v, slot, 0ULL, 0ULL, 0ULL);
-            if (v->live_count > 0u) v->live_count--;
-        } else {
+            pgeo_tile_set_state(v, (uint32_t)e.tile_idx, gw.tile_state[0]);
+            v->live_count = gw.live_count[0];
+        } else if (e.op_kind == 3u) {
+            pgeo_n5_move_two_tile_back(&gw, (int64_t)e.xor_w0, (int64_t)e.xor_w1,
+                                       (int64_t)e.xor_l1_seal);
+            pgeo_words_to_particle(gw.slot_w0[0], gw.slot_w1[0], &v->slots[slot]);
             uint64_t h0 = 0ULL, h1 = 0ULL, h2 = 0ULL;
             pgeo_encode_3shift(v->slots[slot].lat_u7, v->slots[slot].lon_u7,
                                v->slots[slot].alt_cm, &h0, &h1, &h2);
             pgeo_vault_set_h48(v, slot, h0, h1, h2);
+            pgeo_tile_set_state(v, (uint32_t)e.tile_idx, gw.tile_state[0]);
             uint32_t old_tile = pgeo_tile_index(h0);
-            if (old_tile != (uint32_t)e.tile_idx) {
-                pgeo_tile_set_state(v, old_tile, e.prev_old_tile_state);
-            }
+            pgeo_tile_set_state(v, old_tile, gw.old_tile_state[0]);
+        } else {
+            pgeo_n5_vault_step_back(&gw, (int64_t)e.xor_w0, (int64_t)e.xor_w1,
+                                    (int64_t)e.xor_l1_seal, 0, 0, 3);
+            pgeo_words_to_particle(gw.slot_w0[0], gw.slot_w1[0], &v->slots[slot]);
+            uint64_t h0 = 0ULL, h1 = 0ULL, h2 = 0ULL;
+            pgeo_encode_3shift(v->slots[slot].lat_u7, v->slots[slot].lon_u7,
+                               v->slots[slot].alt_cm, &h0, &h1, &h2);
+            pgeo_vault_set_h48(v, slot, h0, h1, h2);
+            pgeo_tile_set_state(v, (uint32_t)e.tile_idx, gw.tile_state[0]);
         }
 
-        v->l1_seal ^= e.xor_l1_seal;
-        if (v->epoch > 0ULL) v->epoch--;
-        pgeo_zero_bytes(&v->wal[v->wal_depth], sizeof(PgeoUndoEntry32));
+        v->l1_seal   = gw.l1_seal[0];
+        v->wal_depth = gw.wal_depth[0];
+        v->epoch     = gw.epoch[0];
+        pgeo_zero_bytes(&v->wal[top], sizeof(PgeoUndoEntry32));
     }
     return PGEO_OK;
 }
@@ -266,15 +300,16 @@ int pgeo_vault_add_geofence(PgeoVault16K *v, const PgeoGeofence64 *g, uint32_t *
     v->fences[idx].active = 1u;
     pgeo_geofence_seal(&v->fences[idx], PGEO_DEFAULT_K0, PGEO_DEFAULT_K1);
 
-    /* Mark vertex tiles as GEOFENCE_SEALED in 1-byte Highwayman tile table */
+    /* Mark vertex tiles as GEOFENCE_SEALED via pure glean law pgeo_tile_step(mode=2) */
     for (uint32_t i = 0u; i < (uint32_t)g->nverts; ++i) {
         uint64_t h0 = 0ULL, h1 = 0ULL, h2 = 0ULL;
         pgeo_encode_3shift(g->v_lat[i], g->v_lon[i], g->min_alt_cm, &h0, &h1, &h2);
         uint32_t tidx = pgeo_tile_index(h0);
-        uint8_t cur = pgeo_tile_get_state(v, tidx);
-        uint8_t flux = pgeo_tile_flux(cur);
-        if (flux < 7u) flux++;
-        pgeo_tile_set_state(v, tidx, pgeo_tile_pack(PGEO_N3A_GEOFENCE, pgeo_tile_heat(cur), flux));
+        pgeo_world gw;
+        gw.tile_state[0] = pgeo_tile_get_state(v, tidx);
+        gw.tile_prev[0] = 0u;
+        pgeo_tile_step(&gw, 2);
+        pgeo_tile_set_state(v, tidx, gw.tile_state[0]);
     }
 
     v->fence_count++;
@@ -306,35 +341,40 @@ uint32_t pgeo_vault_radius_query(PgeoVault16K *v, int32_t lat_u7, int32_t lon_u7
             uint32_t idx = (w << 6u) | bit;
             mask &= (mask - 1ULL);
 
-            /* 1-byte Highwayman tile_state gate + all 3 Chan-Hilbert shifts actively read */
+            /* 1-byte Highwayman tile_state gate + 3-Shift Chan-Hilbert + glean radius_score_step */
             uint64_t h0 = pgeo_vault_get_h48_s0(v, idx);
             uint64_t h1 = pgeo_vault_get_h48_s1(v, idx);
             uint64_t h2 = pgeo_vault_get_h48_s2(v, idx);
             uint8_t tstate = pgeo_tile_get_state(v, pgeo_tile_index(h0));
-            if (tstate == 0u || pgeo_tile_trit(tstate) == PGEO_N3A_VACUUM) {
-                v->vacuum_skips++;
-                continue;
-            }
 
-            /* 3-Shift Chan-Hilbert minimum gap: exact same-voxel fast-accept (0 trig!) */
+            int64_t rad_i64 = (radius_cm > (uint64_t)INT64_MAX) ? INT64_MAX : (int64_t)radius_cm;
             uint64_t h_gap = pgeo_chan3_min_gap(h0, h1, h2, qh0, qh1, qh2);
-            if (h_gap == 0ULL && radius_cm >= 70000ULL) {
-                v->log_vol_collapsed_q16 += 65536ULL;
-                if (out_slots && found < max_out) out_slots[found] = idx;
-                found++;
-                continue;
+            int64_t lb_i64 = 0;
+            int64_t dist_i64 = (rad_i64 < INT64_MAX) ? (rad_i64 + 1) : INT64_MAX;
+            if (pg_tile_is_vac((int64_t)tstate) == 0 &&
+                pg_radius_fast_accept((int64_t)h_gap, rad_i64) == 0) {
+                const PgeoParticle16 *pt = &v->slots[idx];
+                uint64_t lb = pgeo_octahedral_lb_cm(lat_u7, lon_u7, alt_cm,
+                                                    pt->lat_u7, pt->lon_u7, pt->alt_cm);
+                lb_i64 = (lb > (uint64_t)INT64_MAX) ? INT64_MAX : (int64_t)lb;
+                if (lb <= radius_cm) {
+                    uint64_t dist = pgeo_chordal_dist_cm(lat_u7, lon_u7, alt_cm,
+                                                         pt->lat_u7, pt->lon_u7, pt->alt_cm);
+                    dist_i64 = (dist > (uint64_t)INT64_MAX) ? INT64_MAX : (int64_t)dist;
+                }
             }
 
-            const PgeoParticle16 *pt = &v->slots[idx];
-            uint64_t lb = pgeo_octahedral_lb_cm(lat_u7, lon_u7, alt_cm,
-                                                pt->lat_u7, pt->lon_u7, pt->alt_cm);
-            if (lb > radius_cm) {
-                v->log_vol_collapsed_q16 += 65536ULL;
-                continue;
-            }
-            uint64_t dist = pgeo_chordal_dist_cm(lat_u7, lon_u7, alt_cm,
-                                                 pt->lat_u7, pt->lon_u7, pt->alt_cm);
-            if (dist <= radius_cm) {
+            pgeo_world rw;
+            rw.tile_state[0]  = tstate;
+            rw.vac_skips[0]   = v->vacuum_skips;
+            rw.score_hits[0]  = 0u;
+            rw.log_vol_q16[0] = v->log_vol_collapsed_q16;
+            pgeo_radius_score_step(&rw, (int64_t)qh0, (int64_t)qh1, (int64_t)qh2,
+                                   (int64_t)h0, (int64_t)h1, (int64_t)h2,
+                                   lb_i64, dist_i64, rad_i64);
+            v->vacuum_skips          = rw.vac_skips[0];
+            v->log_vol_collapsed_q16 = rw.log_vol_q16[0];
+            if (rw.score_hits[0] != 0u) {
                 if (out_slots && found < max_out) out_slots[found] = idx;
                 found++;
             }

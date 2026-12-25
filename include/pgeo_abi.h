@@ -26,6 +26,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "../build/pgeo_world.inc"
+
 #ifdef __CUDACC__
 #define PGEO_HD __host__ __device__ __forceinline__
 #else
@@ -198,7 +200,7 @@ typedef struct {
     uint16_t tile_idx;
     uint8_t  prev_occ;
     uint8_t  prev_tile_state;     /* full 1-byte Highwayman state of tile_idx before op */
-    uint8_t  op_kind;             /* 1 = insert, 2 = move/update */
+    uint8_t  op_kind;             /* 1 = insert, 2 = same-tile move, 3 = cross-tile move */
     uint8_t  prev_old_tile_state; /* full 1-byte Highwayman state of old tile on move */
     uint64_t xor_w0;              /* old_w0 ^ new_w0 */
     uint64_t xor_w1;              /* old_w1 ^ new_w1 */
@@ -504,19 +506,19 @@ PGEO_HD bool pgeo_pass_h_verify16(const PgeoPassH16 *c, uint64_t k0, uint64_t k1
  * ============================================================================ */
 
 PGEO_HD uint8_t pgeo_tile_pack(uint8_t trit, uint8_t heat, uint8_t flux) {
-    return (uint8_t)((trit & 3u) | ((heat & 7u) << 2u) | ((flux & 7u) << 5u));
+    return (uint8_t)pg_tile_pack((int64_t)trit, (int64_t)heat, (int64_t)flux);
 }
 
 PGEO_HD uint8_t pgeo_tile_trit(uint8_t state_byte) {
-    return (uint8_t)(state_byte & 3u);
+    return (uint8_t)pg_tile_trit((int64_t)state_byte);
 }
 
 PGEO_HD uint8_t pgeo_tile_heat(uint8_t state_byte) {
-    return (uint8_t)((state_byte >> 2u) & 7u);
+    return (uint8_t)pg_tile_heat((int64_t)state_byte);
 }
 
 PGEO_HD uint8_t pgeo_tile_flux(uint8_t state_byte) {
-    return (uint8_t)((state_byte >> 5u) & 7u);
+    return (uint8_t)pg_tile_flux((int64_t)state_byte);
 }
 
 PGEO_HD uint32_t pgeo_tile_index(uint64_t h48_s0) {
@@ -573,130 +575,14 @@ PGEO_HD uint32_t pgeo_tile_tbl_swar_scan(const PgeoHwm1TileTbl *tbl, uint32_t *v
  * Zero-LUT Branchless 3-Shift Chan-Hilbert 3D (48-bit exact bijection)
  * ============================================================================ */
 
-/* Spread 16 bits into every 3rd bit of a 48-bit word (zero-LUT register SWAR) */
+/* Spread 16 bits into every 3rd bit of a 48-bit word (pure glean world) */
 PGEO_HD uint64_t pgeo_part1by2_16(uint32_t v) {
-    uint64_t x = (uint64_t)(v & 0xFFFFu);
-    x = (x | (x << 32u)) & 0x001F00000000FFFFULL;
-    x = (x | (x << 16u)) & 0x001F0000FF0000FFULL;
-    x = (x | (x << 8u))  & 0x100F00F00F00F00FULL;
-    x = (x | (x << 4u))  & 0x10C30C30C30C30C3ULL;
-    x = (x | (x << 2u))  & 0x1249249249249249ULL;
-    return x;
+    return (uint64_t)pg_part1by2((int64_t)v);
 }
 
-/* Compact every 3rd bit of a 48-bit word back to 16 bits (zero-LUT register SWAR) */
+/* Compact every 3rd bit of a 48-bit word back to 16 bits (pure glean world) */
 PGEO_HD uint16_t pgeo_compact1by2_16(uint64_t x) {
-    x &= 0x1249249249249249ULL;
-    x = (x | (x >> 2u))  & 0x10C30C30C30C30C3ULL;
-    x = (x | (x >> 4u))  & 0x100F00F00F00F00FULL;
-    x = (x | (x >> 8u))  & 0x001F0000FF0000FFULL;
-    x = (x | (x >> 16u)) & 0x001F00000000FFFFULL;
-    x = (x | (x >> 32u)) & 0x000000000000FFFFULL;
-    return (uint16_t)x;
-}
-
-/* Branchless Skilling/Chan 3D Hilbert encode: (x, y, z) in [0..65535]^3 -> 48-bit key */
-PGEO_HD uint64_t pgeo_hilbert3d_encode_raw(uint16_t x, uint16_t y, uint16_t z) {
-    uint32_t X0 = (uint32_t)x;
-    uint32_t X1 = (uint32_t)y;
-    uint32_t X2 = (uint32_t)z;
-
-#ifdef __CUDACC__
-    #pragma unroll 1
-#endif
-    for (int bit = 15; bit >= 1; --bit) {
-        uint32_t Q = 1u << (unsigned)bit;
-        uint32_t P = Q - 1u;
-
-        /* i = 0 */
-        {
-            uint32_t m_set = 0u - ((X0 >> (unsigned)bit) & 1u);
-            X0 ^= (P & m_set);
-        }
-        /* i = 1 */
-        {
-            uint32_t m_set = 0u - ((X1 >> (unsigned)bit) & 1u);
-            uint32_t m_clr = ~m_set;
-            uint32_t t = (X0 ^ X1) & P & m_clr;
-            X0 ^= (P & m_set) ^ t;
-            X1 ^= t;
-        }
-        /* i = 2 */
-        {
-            uint32_t m_set = 0u - ((X2 >> (unsigned)bit) & 1u);
-            uint32_t m_clr = ~m_set;
-            uint32_t t = (X0 ^ X2) & P & m_clr;
-            X0 ^= (P & m_set) ^ t;
-            X2 ^= t;
-        }
-    }
-
-    /* Gray encode */
-    X1 ^= X0;
-    X2 ^= X1;
-    uint32_t t = 0u;
-#ifdef __CUDACC__
-    #pragma unroll 1
-#endif
-    for (int bit = 15; bit >= 1; --bit) {
-        uint32_t P = (1u << (unsigned)bit) - 1u;
-        uint32_t m2 = 0u - ((X2 >> (unsigned)bit) & 1u);
-        t ^= (P & m2);
-    }
-    X0 ^= t;
-    X1 ^= t;
-    X2 ^= t;
-
-    return (pgeo_part1by2_16(X0) << 2u) |
-           (pgeo_part1by2_16(X1) << 1u) |
-           pgeo_part1by2_16(X2);
-}
-
-/* Exact branchless inverse: 48-bit key -> (x, y, z) in [0..65535]^3 */
-PGEO_HD void pgeo_hilbert3d_decode_raw(uint64_t h48, uint16_t *x, uint16_t *y, uint16_t *z) {
-    uint32_t X0 = (uint32_t)pgeo_compact1by2_16(h48 >> 2u);
-    uint32_t X1 = (uint32_t)pgeo_compact1by2_16(h48 >> 1u);
-    uint32_t X2 = (uint32_t)pgeo_compact1by2_16(h48);
-
-    /* Undo Gray encode */
-    uint32_t t = X2 >> 1u;
-    X2 ^= X1;
-    X1 ^= X0;
-    X0 ^= t;
-
-    /* Undo rotations/reflections in reverse order */
-#ifdef __CUDACC__
-    #pragma unroll 1
-#endif
-    for (unsigned bit = 1u; bit < 16u; ++bit) {
-        uint32_t P = (1u << bit) - 1u;
-
-        /* i = 2 */
-        {
-            uint32_t m_set = 0u - ((X2 >> bit) & 1u);
-            uint32_t m_clr = ~m_set;
-            uint32_t sw = (X0 ^ X2) & P & m_clr;
-            X0 ^= (P & m_set) ^ sw;
-            X2 ^= sw;
-        }
-        /* i = 1 */
-        {
-            uint32_t m_set = 0u - ((X1 >> bit) & 1u);
-            uint32_t m_clr = ~m_set;
-            uint32_t sw = (X0 ^ X1) & P & m_clr;
-            X0 ^= (P & m_set) ^ sw;
-            X1 ^= sw;
-        }
-        /* i = 0 */
-        {
-            uint32_t m_set = 0u - ((X0 >> bit) & 1u);
-            X0 ^= (P & m_set);
-        }
-    }
-
-    *x = (uint16_t)X0;
-    *y = (uint16_t)X1;
-    *z = (uint16_t)X2;
+    return (uint16_t)pg_compact1by2((int64_t)x);
 }
 
 PGEO_HD uint16_t pgeo_chan_shift_offset(uint32_t shift_idx) {
@@ -705,30 +591,59 @@ PGEO_HD uint16_t pgeo_chan_shift_offset(uint32_t shift_idx) {
     return (uint16_t)PGEO_CHAN_SHIFT0;
 }
 
-/* 3-Shift Chan-Hilbert 3D encode/decode (exact bijection for each shift s in {0, 1, 2}) */
+/* Branchless Skilling/Chan 3D Hilbert encode via pure glean law pgeo_hilbert48_encode */
+PGEO_HD uint64_t pgeo_hilbert3d_encode_raw(uint16_t x, uint16_t y, uint16_t z) {
+    pgeo_world w;
+    w.x0[0] = x;
+    w.x1[0] = y;
+    w.x2[0] = z;
+    w.h48[0] = 0ULL;
+    pgeo_hilbert48_encode(&w, 0);
+    return w.h48[0];
+}
+
+/* Synthesized glean inverse (0 hand-written inverse): pgeo_hilbert48_encode_back */
+PGEO_HD void pgeo_hilbert3d_decode_raw(uint64_t h48, uint16_t *x, uint16_t *y, uint16_t *z) {
+    pgeo_world w;
+    w.x0[0] = 0u;
+    w.x1[0] = 0u;
+    w.x2[0] = 0u;
+    w.h48[0] = h48;
+    pgeo_hilbert48_encode_back(&w, 0);
+    *x = w.x0[0];
+    *y = w.x1[0];
+    *z = w.x2[0];
+}
+
+/* 3-Shift Chan-Hilbert 3D encode/decode (exact bijection via glean forward & *_back) */
 PGEO_HD uint64_t pgeo_chan_hilbert3d_encode(uint16_t x, uint16_t y, uint16_t z, uint32_t shift_idx) {
-    uint16_t d = pgeo_chan_shift_offset(shift_idx);
-    return pgeo_hilbert3d_encode_raw((uint16_t)(x + d), (uint16_t)(y + d), (uint16_t)(z + d));
+    pgeo_world w;
+    w.x0[0] = x;
+    w.x1[0] = y;
+    w.x2[0] = z;
+    w.h48[0] = 0ULL;
+    pgeo_hilbert48_encode(&w, (int64_t)pgeo_chan_shift_offset(shift_idx));
+    return w.h48[0];
 }
 
 PGEO_HD void pgeo_chan_hilbert3d_decode(uint64_t h48, uint32_t shift_idx,
                                         uint16_t *x, uint16_t *y, uint16_t *z) {
-    uint16_t rx = 0u, ry = 0u, rz = 0u;
-    pgeo_hilbert3d_decode_raw(h48, &rx, &ry, &rz);
-    uint16_t d = pgeo_chan_shift_offset(shift_idx);
-    *x = (uint16_t)(rx - d);
-    *y = (uint16_t)(ry - d);
-    *z = (uint16_t)(rz - d);
+    pgeo_world w;
+    w.x0[0] = 0u;
+    w.x1[0] = 0u;
+    w.x2[0] = 0u;
+    w.h48[0] = h48;
+    pgeo_hilbert48_encode_back(&w, (int64_t)pgeo_chan_shift_offset(shift_idx));
+    *x = w.x0[0];
+    *y = w.x1[0];
+    *z = w.x2[0];
 }
 
-/* Minimum 1D gap across all 3 Chan-Hilbert shifts (collapses octant seams) */
+/* Minimum 1D gap across all 3 Chan-Hilbert shifts (pure glean world) */
 PGEO_HD uint64_t pgeo_chan3_min_gap(uint64_t a0, uint64_t a1, uint64_t a2,
                                     uint64_t b0, uint64_t b1, uint64_t b2) {
-    uint64_t g0 = (a0 >= b0) ? (a0 - b0) : (b0 - a0);
-    uint64_t g1 = (a1 >= b1) ? (a1 - b1) : (b1 - a1);
-    uint64_t g2 = (a2 >= b2) ? (a2 - b2) : (b2 - a2);
-    uint64_t m = (g0 < g1) ? g0 : g1;
-    return (g2 < m) ? g2 : m;
+    return (uint64_t)pg_chan3_min_gap((int64_t)a0, (int64_t)a1, (int64_t)a2,
+                                      (int64_t)b0, (int64_t)b1, (int64_t)b2);
 }
 
 /* Zero-division Barrett quantization: planetary (lat_u7, lon_u7, alt_cm) -> 16-bit (qx, qy, qz) */
@@ -979,11 +894,9 @@ PGEO_HD int64_t pgeo_wrap_dlon_u7(int64_t dlon) {
     return dlon;
 }
 
-/* Signed shift-down by 4 without division (exact towards zero for polygon cross product) */
+/* Signed shift-down by 4 without division (pure glean world) */
 PGEO_HD int64_t pgeo_scale_div16_nodiv(int64_t x) {
-    uint64_t mag = (x < 0LL) ? (0ULL - (uint64_t)x) : (uint64_t)x;
-    uint64_t s = mag >> 4u;
-    return (x < 0LL) ? -(int64_t)s : (int64_t)s;
+    return pg_scale_div16(x);
 }
 
 /* Seal & fail-closed verify PgeoGeofence64.mac32 */
@@ -999,43 +912,52 @@ PGEO_HD bool pgeo_geofence_verify(const PgeoGeofence64 *g, uint64_t k0, uint64_t
     return (((uint32_t)(tag & 0xFFFFFFFFu)) ^ g->mac32) == 0u;
 }
 
-/* Exact integer 3D prism + 2D polygon point-in-geofence test (antimeridian-safe, 0 float, 0 div) */
+/* Exact integer 3D prism + 2D polygon point-in-geofence test (pure glean laws) */
 PGEO_HD bool pgeo_point_in_geofence(const PgeoGeofence64 *g, int32_t lat_u7, int32_t lon_u7, int32_t alt_cm) {
     if (!g || g->active == 0u || g->nverts < 3u || g->nverts > PGEO_FENCE_VERTS) return false;
     if (alt_cm < g->min_alt_cm || alt_cm > g->max_alt_cm) return false;
 
     int64_t anchor_lon = (int64_t)g->v_lon[0];
     int64_t qx = pgeo_wrap_dlon_u7((int64_t)lon_u7 - anchor_lon);
-    bool inside = false;
+    pgeo_world gw;
+    gw.fence_parity[0] = 0u;
+    gw.score_hits[0] = 0u;
     uint32_t n = (uint32_t)g->nverts;
     for (uint32_t i = 0u, j = n - 1u; i < n; j = i++) {
         int64_t yi = (int64_t)g->v_lat[i] - (int64_t)lat_u7;
         int64_t yj = (int64_t)g->v_lat[j] - (int64_t)lat_u7;
         int64_t xi = pgeo_wrap_dlon_u7((int64_t)g->v_lon[i] - anchor_lon) - qx;
         int64_t xj = pgeo_wrap_dlon_u7((int64_t)g->v_lon[j] - anchor_lon) - qx;
-
-        bool cond_i = (yi > 0LL);
-        bool cond_j = (yj > 0LL);
-        if (cond_i != cond_j) {
-            int64_t sxi = pgeo_scale_div16_nodiv(xi);
-            int64_t sxj = pgeo_scale_div16_nodiv(xj);
-            int64_t syi = pgeo_scale_div16_nodiv(yi);
-            int64_t syj = pgeo_scale_div16_nodiv(yj);
-            int64_t cross = sxi * syj - sxj * syi;
-            if ((cond_j && cross > 0LL) || (cond_i && cross < 0LL)) {
-                inside = !inside;
-            }
-        }
+        pgeo_geofence_edge(&gw, yi, yj, xi, xj);
     }
-    return inside;
+    pgeo_geofence_score(&gw, 0, 0, (int64_t)alt_cm, (int64_t)g->min_alt_cm, (int64_t)g->max_alt_cm);
+    return gw.score_hits[0] != 0u;
 }
 
 /* Fail-closed authenticated geofence point check: verifies mac32 BEFORE geometry! */
 PGEO_HD bool pgeo_point_in_geofence_verified(const PgeoGeofence64 *g,
                                              int32_t lat_u7, int32_t lon_u7, int32_t alt_cm,
                                              uint64_t k0, uint64_t k1) {
-    if (!pgeo_geofence_verify(g, k0, k1)) return false;
-    return pgeo_point_in_geofence(g, lat_u7, lon_u7, alt_cm);
+    if (!g || g->active == 0u || g->nverts < 3u || g->nverts > PGEO_FENCE_VERTS) return false;
+    uint32_t mac_exp = (uint32_t)(pgeo_hwm1_mac64((const uint8_t *)g, 60u, k0, k1) & 0xFFFFFFFFu);
+    if ((g->mac32 ^ mac_exp) != 0u) return false;
+
+    int64_t anchor_lon = (int64_t)g->v_lon[0];
+    int64_t qx = pgeo_wrap_dlon_u7((int64_t)lon_u7 - anchor_lon);
+    pgeo_world gw;
+    gw.fence_parity[0] = 0u;
+    gw.score_hits[0] = 0u;
+    uint32_t n = (uint32_t)g->nverts;
+    for (uint32_t i = 0u, j = n - 1u; i < n; j = i++) {
+        int64_t yi = (int64_t)g->v_lat[i] - (int64_t)lat_u7;
+        int64_t yj = (int64_t)g->v_lat[j] - (int64_t)lat_u7;
+        int64_t xi = pgeo_wrap_dlon_u7((int64_t)g->v_lon[i] - anchor_lon) - qx;
+        int64_t xj = pgeo_wrap_dlon_u7((int64_t)g->v_lon[j] - anchor_lon) - qx;
+        pgeo_geofence_edge(&gw, yi, yj, xi, xj);
+    }
+    pgeo_geofence_score(&gw, (int64_t)g->mac32, (int64_t)mac_exp,
+                        (int64_t)alt_cm, (int64_t)g->min_alt_cm, (int64_t)g->max_alt_cm);
+    return gw.score_hits[0] != 0u;
 }
 
 /* ============================================================================

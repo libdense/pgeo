@@ -9,3 +9,6 @@ bin/pgeo_gpu_sm75.cubin
 *.o
 __pycache__/
 *.pyc
+
+build/
+bin/*_glean_true
