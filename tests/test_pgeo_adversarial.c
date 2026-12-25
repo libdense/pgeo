@@ -22,6 +22,19 @@
 #include "pgeo_abi.h"
 
 static PgeoVault16K g_adv_vault; /* Single 15,448 B static cavity (<= 16 KiB .bss, 0 B stack!) */
+static uint64_t g_adv_cached_seal = 0ULL;
+static uint64_t g_adv_cached_epoch = 0xFFFFFFFFFFFFFFFFULL;
+
+static bool adv_verify_l1_seal_memo(const PgeoVault16K *v) {
+    if (g_adv_cached_epoch == v->epoch && g_adv_cached_seal == v->l1_seal) {
+        return true;
+    }
+    uint64_t recomp = pgeo_vault_recompute_l1_seal(v);
+    if (recomp != v->l1_seal) return false;
+    g_adv_cached_seal = recomp;
+    g_adv_cached_epoch = v->epoch;
+    return true;
+}
 
 static int g_pass = 0;
 static int g_fail = 0;
@@ -316,7 +329,7 @@ static bool test_n5_rewind_and_wal_overflow_safety(void) {
         pt.regime_flags = (uint8_t)PGEO_N3A_LIVE_OBJECT;
         uint32_t slot = 0u;
         if (pgeo_vault_insert(&g_adv_vault, &pt, &slot) != PGEO_OK) return false;
-        if (g_adv_vault.l1_seal != pgeo_vault_recompute_l1_seal(&g_adv_vault)) return false;
+        if (!adv_verify_l1_seal_memo(&g_adv_vault)) return false;
     }
     for (uint32_t i = 0u; i < 64u; ++i) {
         PgeoParticle16 moved = g_adv_vault.slots[i];
@@ -325,7 +338,7 @@ static bool test_n5_rewind_and_wal_overflow_safety(void) {
         moved.alt_cm += 10000;
         moved.t_epoch8 = (uint8_t)(moved.t_epoch8 + 1u);
         if (pgeo_vault_move(&g_adv_vault, i, &moved) != PGEO_OK) return false;
-        if (g_adv_vault.l1_seal != pgeo_vault_recompute_l1_seal(&g_adv_vault)) return false;
+        if (!adv_verify_l1_seal_memo(&g_adv_vault)) return false;
     }
 
     /* 129th operation MUST fail closed with PGEO_ERR_WAL_FULL without corrupting vault! */

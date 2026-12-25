@@ -44,7 +44,14 @@ world pgeo_world closed where
   fns
     pg_u16(x) = x & 65535
     pg_u32(x) = x & 4294967295
-    pg_mask(b) = pg_u32(subl(0, b & 1))
+    pg_mask(b) = subl(0, b)
+
+    -- O(1) parallel prefix-XOR of (x >> 1) for 16-bit Gray->binary inverse (4 XORs vs 15-iter loop)
+    pg_px1(x) = x ^ shrl(x, 1)
+    pg_px2(x) = x ^ shrl(x, 2)
+    pg_px4(x) = x ^ shrl(x, 4)
+    pg_px8(x) = x ^ shrl(x, 8)
+    pg_prefix_xor_shr1(x) = pg_px8(pg_px4(pg_px2(pg_px1(shrl(x, 1)))))
 
     -- Zero-LUT 16-bit <-> 48-bit 1-by-2 Morton/Hilbert bit spread & compact
     pg_p1(x) = (x | shll(x, 16)) & 4278190335
@@ -128,22 +135,15 @@ law pgeo_hilbert3d_axes() of pgeo_world {
       bbit[0] ^= shrl(x2[0], s) & 1
     }
   }
-  -- Gray encode + bottom-up prefix XOR (bit-exact with pgeo_hilbert3d_encode_raw)
+  -- Gray encode + O(1) parallel prefix XOR (4 XORs; exact uncompute via shrl(x2[0], 1))
   x1[0] ^= x0[0]
   x2[0] ^= x1[0]
-  each step < 15 {
-    let s = step + 1
-    let P = subl(shll(1, s), 1)
-    borrow bbit[1] {
-      bbit[0] ^= shrl(x2[0], s) & 1
-      {
-        let m = P & pg_mask(bbit[0])
-        x0[0] ^= m
-        x1[0] ^= m
-        x2[0] ^= m
-      }
-      bbit[0] ^= shrl(x2[0], s) & 1
-    }
+  borrow bbit[1] {
+    bbit[0] ^= pg_prefix_xor_shr1(x2[0])
+    x0[0] ^= bbit[0]
+    x1[0] ^= bbit[0]
+    x2[0] ^= bbit[0]
+    bbit[0] ^= shrl(x2[0], 1)
   }
 }
 

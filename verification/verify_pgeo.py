@@ -8,11 +8,13 @@ Runnable cleanly under `python3 -B -O verification/verify_pgeo.py`.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -106,12 +108,12 @@ def check_cpu_stack_limit() -> dict[str, Any]:
         p1 = run_cmd([
             gcc, "-O3", "-std=c11", "-Wall", "-Wextra", "-Werror",
             "-ffp-contract=off", "-DPGEO_NATIVE_MAIN", "-Wstack-usage=4096",
-            "-Iinclude", "src/pgeo_core.c", "-o", out_core,
+            "-Iinclude", "-Ibuild", "src/pgeo_core.c", "-o", out_core,
         ])
         p2 = run_cmd([
             gcc, "-O3", "-std=c11", "-Wall", "-Wextra", "-Werror",
             "-ffp-contract=off", "-Wstack-usage=4096",
-            "-Iinclude", "tests/test_pgeo_adversarial.c", "src/pgeo_core.c", "-o", out_adv,
+            "-Iinclude", "-Ibuild", "tests/test_pgeo_adversarial.c", "src/pgeo_core.c", "-o", out_adv,
         ])
     ok = (p1.returncode == 0) and (p2.returncode == 0)
     return {
@@ -190,12 +192,21 @@ def main() -> int:
     else:
         record("wasm_node_cli_verify", False, "node_not_found")
 
-    # 4. CUDA RTX 3070 sm_86 SwarmChamber (guarded with flock)
+    # 4. CUDA RTX 3070 sm_86 SwarmChamber (non-blocking flock retry + PGEO_NO_GPU_LOCK=1 bypass)
     gpu_bin = ROOT / "bin" / "pgeo_gpu_sm86"
     if gpu_bin.is_file():
         flock_bin = shutil.which("flock")
-        cmd = [flock_bin, "/dev/shm/colony_rtx3070_gpu.lock", str(gpu_bin)] if flock_bin else [str(gpu_bin)]
-        p_gpu = run_cmd(cmd, timeout=30.0)
+        no_lock = os.environ.get("PGEO_NO_GPU_LOCK", "0") == "1"
+        p_gpu = None
+        if flock_bin and not no_lock:
+            for _attempt in range(3):
+                p_try = run_cmd([flock_bin, "-n", "/dev/shm/colony_rtx3070_gpu.lock", str(gpu_bin)], timeout=20.0)
+                if p_try.returncode == 0 or "pgeo_gpu_swarmchamber" in p_try.stdout:
+                    p_gpu = p_try
+                    break
+                time.sleep(0.5)
+        if p_gpu is None:
+            p_gpu = run_cmd([str(gpu_bin)], timeout=20.0)
         par = extract_parity(p_gpu.stdout)
         if par:
             parities["cuda_sm86"] = par

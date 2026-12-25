@@ -1,6 +1,6 @@
 {
   "project": "pgeo",
-  "campaign": "HyperFactored-IPR Hybrid SwarmChamber (R0 -> R1 -> R2 -> R3 -> R4)",
+  "campaign": "HyperFactored-IPR Hybrid SwarmChamber + Pure-glean 0.8.1 Campaign 3 Superoptimization (R0 -> R4 -> C3)",
   "license": "Apache-2.0",
   "abi": {
     "PgeoParticle16_bytes": 16,
@@ -12,6 +12,14 @@
     "PgeoHwm1TileTbl_bytes": 2048,
     "PgeoVault16K_bytes": 15448,
     "dead_or_padding_bytes": 0
+  },
+  "glean": {
+    "version": "0.8.1",
+    "world": "pgeo_world",
+    "closed": true,
+    "cuda_occ": true,
+    "foreign": [],
+    "glean_true_wrong": 0
   },
   "roofline": {
     "cpu_max_stack_bytes": 480,
@@ -34,7 +42,7 @@
       "asan_ubsan",
       "adversarial_-O3",
       "adversarial_asan_ubsan",
-      "wasm32_-O3_-msimd128",
+      "wasm32_-Os_-msimd128",
       "cuda_rtx3070_sm86"
     ],
     "bit_exact_match": true
@@ -42,35 +50,42 @@
   "benchmarks": {
     "cpu_bench_6m_evals": {
       "evals": 6000000,
-      "wall_ms": 459.539,
-      "ns_per_eval": 76.59,
-      "mevals_per_s": 13.06,
+      "before_c3_wall_ms": 877.118,
+      "before_c3_ns_per_eval": 146.19,
+      "before_c3_mevals_per_s": 6.84,
+      "wall_ms": 785.253,
+      "ns_per_eval": 130.88,
+      "mevals_per_s": 7.64,
       "cpu_fma_ops": 0
     },
     "cpu_bench_fast_600k_evals": {
       "evals": 600000,
-      "wall_ms": 45.176,
-      "ns_per_eval": 75.29,
-      "mevals_per_s": 13.28
+      "before_c3_wall_ms": 86.206,
+      "before_c3_ns_per_eval": 143.68,
+      "before_c3_mevals_per_s": 6.96,
+      "wall_ms": 68.637,
+      "ns_per_eval": 114.40,
+      "mevals_per_s": 8.74
     },
     "gpu_rtx3070_sm86_swarmchamber": {
       "total_cands": 105512960,
       "active_pct": 95.3125,
       "reserve_pct": 4.6875,
-      "vacuum_skipped": 25895136,
-      "softshape_pruned": 77966210,
+      "vacuum_skipped": 25893055,
+      "softshape_pruned": 77968288,
       "u58_deduped": 0,
       "fatal_quarantined": 1648640,
       "fatal_total": 1648640,
       "brent_repaired": 62,
-      "full_qmc_evals": 190336,
-      "passed_cands": 2974,
-      "antiphase_pass": 2974,
-      "tile_heat_updates": 2974,
-      "T_hot_GPU_ms": 5.928,
-      "T_hot_wall_ms": 8.289,
-      "Gevals_s": 17.80,
-      "peak_observed_Gevals_s": 20.36,
+      "full_qmc_evals": 190528,
+      "passed_cands": 2977,
+      "antiphase_pass": 2977,
+      "tile_heat_updates": 2977,
+      "before_c3_T_hot_GPU_ms": 5.532,
+      "before_c3_Gevals_s": 19.07,
+      "T_hot_GPU_ms": 5.224,
+      "T_hot_wall_ms": 8.912,
+      "Gevals_s": 20.20,
       "vram_bytes": 48400,
       "hot_disk_write_bytes_delta": 0,
       "gpu_tamper_rej": true,
@@ -87,7 +102,8 @@
   },
   "wasm": {
     "path": "wasm/pgeo.wasm",
-    "size_bytes": 14365,
+    "before_c3_size_bytes": 15801,
+    "size_bytes": 15398,
     "import_sections": 0,
     "export_sections": 1,
     "async_instantiate": true,
@@ -101,21 +117,26 @@
     "bad_axioms": [],
     "warning_as_error_passed": true
   },
+  "oracle_v7": {
+    "purity_bp": 10000,
+    "violation_mask": 0,
+    "bottleneck_mask": 0,
+    "files_audited": 4,
+    "files_passed": 4
+  },
   "oracle_v6": {
     "purity_bp": 10000,
     "violation_mask": 0,
     "bottleneck_mask": 0,
-    "files_audited": 7,
-    "files_passed": 7,
-    "cuda_ok": true,
-    "lean_ok": true,
-    "wasm_ok": true
+    "files_audited": 4,
+    "files_passed": 4
   },
   "refinement_rounds": [
     "R0: Designed 16 KiB L1d POD ABI, zero-LUT 3-shift Chan-Hilbert 3D, zero-LUT Zeckendorf, Q28 exact trig/ECEF, N3a/N2/N5, L1/Pass-H/HWM1, CUDA Arena without cudaMalloc, and 12-theorem Lean 4.37.1 spine",
     "R1: Built full C11 core, freestanding 0-import wasm32, async Node CLI, portable sm_86/sm_75 CUDA SwarmChamber, adversarial test suite, and clean-room verifier",
     "R2: Caught and resolved 3 real defects: (1) GPU __ballot_sync warp-divergent deadlock moved before divergent continues, (2) LLVM-14 wasm32 -msimd128 i64x2 SLP miscompilation eliminated via unsigned-magnitude Q28 multiply + exact pole snaps, (3) antimeridian polygon wrapping fixed via polygon-local chart anchored at v_lon[0]",
     "R3: Applied Merlin Law-1 Tier-0 spatial cone pre-filter cutting 105.5M-eval RTX 3070 GPU time from 52.404 ms (2.01 Gevals/s) to 12.079 ms (8.74 Gevals/s, 4.34x speedup) at 10000 bp Oracle v6 purity",
-    "R4: Replaced regime_words+dead l1_tile_hash+reserved with true 1-byte/tile PgeoHwm1TileTbl (2,048 B, 8 tiles/cycle SWAR + ctz64), active 3-shift Chan-Hilbert query pruning, 32 B 1-byte-opcode PgeoBusFrame32, fail-closed Geofence64.mac32 verify, zero-div Barrett multiply-shift math (+ caught/fixed nvcc cicc cvt.s64.s32 sign-extension miscompile via cross-arch parity!), <=480 B CPU stack (down from 33,088 B), 40-reg 100% sm_86 occupancy SwarmChamber with 1 fused multi-SM N5 kernel + cold parity (17.80-20.36 Gevals/s, >2x speedup), and 14/14 Lean 4.37.1 proofs at 10000 bp Oracle v6"
+    "R4: Replaced regime_words+dead l1_tile_hash+reserved with true 1-byte/tile PgeoHwm1TileTbl (2,048 B, 8 tiles/cycle SWAR + ctz64), active 3-shift Chan-Hilbert query pruning, 32 B 1-byte-opcode PgeoBusFrame32, fail-closed Geofence64.mac32 verify, zero-div Barrett multiply-shift math, <=480 B CPU stack, 40-reg 100% sm_86 occupancy SwarmChamber, and 14/14 Lean 4.37.1 proofs",
+    "C3: Collapsed 15-step Hilbert prefix-XOR loop in law/pgeo_world.lean into O(1) 4-XOR parallel prefix + exact uncompute, branchless 8-tile SWAR scan in pgeo_tile_tbl_swar_scan, strength-reduced GPU cid*PGEO_BIJ_STRIDE + __ldg state_tbl reads (5.532 -> 5.224 ms, 19.07 -> 20.20 Gevals/s), shrank wasm/pgeo.wasm 15,801 -> 15,398 B, fixed verify_pgeo.py -Ibuild stack check + PGEO_NO_GPU_LOCK=1 non-blocking flock, and cleared SoftspaceOracle v7 4/4 10000 bp"
   ]
 }

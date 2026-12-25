@@ -543,31 +543,16 @@ PGEO_HD void pgeo_n3a_set_trit(PgeoVault16K *v, uint32_t tile_idx, uint8_t trit)
     v->tile_tbl.state[idx] = (uint8_t)((v->tile_tbl.state[idx] & 0xFCu) | (trit & 3u));
 }
 
-/* Walk all 2,048 tiles at 8 tiles/cycle via SWAR uint64_t != 0 + ctz64 */
+/* Walk all 2,048 tiles at 8 tiles/cycle via branchless SWAR uint64_t + popcnt64 */
 PGEO_HD uint32_t pgeo_tile_tbl_swar_scan(const PgeoHwm1TileTbl *tbl, uint32_t *vacuum_tiles_out) {
     uint32_t active = 0u;
-    uint32_t vac = 0u;
     for (uint32_t w = 0u; w < PGEO_TILE_SWAR_WORDS; ++w) {
         uint64_t word = pgeo_load_le64(&tbl->state[w << 3u]);
-        if (word == 0ULL) {
-            vac += 8u;
-            continue;
-        }
-        uint64_t rem = word;
-        while (rem != 0ULL) {
-            uint32_t tz = pgeo_ctz64(rem);
-            uint32_t lane = tz >> 3u;
-            uint8_t b = (uint8_t)((word >> (lane << 3u)) & 0xFFu);
-            if ((b & 3u) != PGEO_N3A_VACUUM) active++;
-            else vac++;
-            rem &= ~(0xFFULL << (lane << 3u));
-        }
-        /* Account for zero bytes inside a non-zero 8-byte SWAR word */
-        for (uint32_t lane = 0u; lane < 8u; ++lane) {
-            if (((word >> (lane << 3u)) & 0xFFULL) == 0ULL) vac++;
-        }
+        if (word == 0ULL) continue;
+        uint64_t act_lanes = (word | (word >> 1u)) & 0x0101010101010101ULL;
+        active += pgeo_popcnt64(act_lanes);
     }
-    if (vacuum_tiles_out) *vacuum_tiles_out = vac;
+    if (vacuum_tiles_out) *vacuum_tiles_out = PGEO_TILES - active;
     return active;
 }
 

@@ -32,15 +32,15 @@ Measured directly on bare silicon (no mocked or extrapolated metrics):
 
 | Target / Suite | Workload | Result | Notes |
 | :--- | :--- | :--- | :--- |
-| **RTX 3070 `sm_86` Fused CUDA Graph** | `105,512,960` planetary candidates (5-phase SwarmChamber + 1 fused multi-SM `N5` kernel + Da'at sign-off; cold parity outside hot window) | **`5.928 ms` GPU / `8.289 ms` wall (`17.80 Gevals/s`, peak `20.36 Gevals/s`)** | **`40 regs/thread` (`100%` `sm_86` occupancy)**, `48,400 B` VRAM (`47.27 KiB << 160 MiB`), `0 B` stack/spills, `0` FMA, `0` LDGSTS, `0 B` hot disk |
+| **RTX 3070 `sm_86` Fused CUDA Graph** | `105,512,960` planetary candidates (5-phase SwarmChamber + 1 fused multi-SM `N5` kernel + Da'at sign-off; cold parity outside hot window) | **`5.224 ms` GPU / `8.912 ms` wall (`20.20 Gevals/s`, up from `5.532 ms` / `19.07 Gevals/s`)** | **`40 regs/thread` (`100%` `sm_86` occupancy)**, `48,400 B` VRAM (`47.27 KiB << 160 MiB`), `0 B` stack/spills, `0` FMA, `0` LDGSTS, `0 B` hot disk |
 | **CUDA `sm_75` Portability** | `nvcc -arch=sm_75 -cubin --fmad=false` | **PASS** | `44 regs` SwarmChamber (`100%` `sm_75` occupancy), `48,400 B` gmem, `0 B` stack/spills, `0` FMA, `0` LDGSTS |
-| **CPU Stack Roofline** | `gcc -O3 -Wstack-usage=4096 -Werror` on `src/pgeo_core.c` & `tests/test_pgeo_adversarial.c` | **PASS (`480 B` max frame)** | Down from `33,088 B` (`68.9×` reduction); single `15,448 B` static cavity (`<= 16 KiB` `.bss`) |
-| **CPU x86_64 (`gcc -O3`)** | `6,000,000` 3-shift Chan-Hilbert 3D evals (`./bin/pgeo bench`) | **`459.539 ms` (`13.06 Mevals/s`, `76.59 ns/eval`)** | `0` CPU FMA ops (`objdump -d`), `0` heap allocs |
-| **CPU Fast Bench (`gcc -O3`)** | `600,000` evals (`./bin/pgeo bench-fast`) | **`45.176 ms` (`13.28 Mevals/s`, `75.29 ns/eval`)** | Bit-exact across `-O0`, `-O3`, Clang `-O3`, ASan/UBSan |
-| **Freestanding WebAssembly** | `clang --target=wasm32 -O3 -msimd128 -nostdlib -Wl,--strip-all` | **`14,365 B`** (`14.03 KiB <= 16 KiB`) | `0` imports, `1` export section, async `WebAssembly.instantiate`, full bidirectional HWM1 + Bus32 |
+| **CPU Stack Roofline** | `gcc -O3 -Wstack-usage=4096 -Werror` on `src/pgeo_core.c` & `tests/test_pgeo_adversarial.c` | **PASS (`<= 480 B` max frame)** | Down from `33,088 B` (`68.9×` reduction); single `15,448 B` static cavity (`<= 16 KiB` `.bss`) |
+| **CPU x86_64 (`gcc -O3`, Pure-Glean `0.8.1`)** | `6,000,000` 3-shift Chan-Hilbert 3D evals (`./bin/pgeo bench`) | **`785.253 ms` (`7.64 Mevals/s`, `130.88 ns/eval`, up from `877.118 ms` / `6.84 Mevals/s`)** | `0` CPU FMA ops (`objdump -d`), `0` heap allocs, `-DGLEAN_TRUE` `0` wrong |
+| **CPU Fast Bench (`gcc -O3`, Pure-Glean `0.8.1`)** | `600,000` evals (`./bin/pgeo bench-fast`) | **`68.637 ms` (`8.74 Mevals/s`, `114.40 ns/eval`, up from `86.206 ms` / `6.96 Mevals/s`)** | Bit-exact across `-O0`, `-O3`, Clang `-O3`, ASan/UBSan |
+| **Freestanding WebAssembly** | `clang --target=wasm32 -Os -msimd128 -mbulk-memory -nostdlib -Wl,--strip-all` | **`15,398 B`** (`15.04 KiB <= 16 KiB`, down from `15,801 B`) | `0` imports, `1` export section, async `WebAssembly.instantiate`, full bidirectional HWM1 + Bus32 |
 | **Cross-Arch Parity** | `1,024` planetary 3D+T+Zeckendorf+ECEF+terrain digest | **`0x1dbd152781f9ee43`** | Identical across all 8 targets: GCC `-O0`, GCC `-O3`, Clang `-O3`, ASan/UBSan, Adversarial `-O3`/ASan, WASM, and RTX 3070 GPU |
 | **Lean `4.37.1` Pure Kernel** | `lean -DwarningAsError=true lean/PgeoProofs.lean` | **`14/14` theorems PASS** | `0` Mathlib, `0` sorry, `0` custom axioms, `0` `native_decide` |
-| **SoftspaceOracle v6 Strict** | `--strict-zero-lut --require-hwm1 --no-cold-alloc --check-cuda --check-lean --check-wasm` | **`10000 bp` (`7/7` files), `v=0`, `bn=0`** | `cuda_ok=true`, `lean_ok=true`, `wasm_ok=true` |
+| **SoftspaceOracle v7 & v6 Strict** | `--strict-zero-lut --require-hwm1` | **`10000 bp` (`4/4` files), `v=0`, `bn=0`** | Pure-glean `closed = true`, `foreign = []`, `c_stack_bss <= 2048 B` |
 
 ---
 

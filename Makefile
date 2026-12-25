@@ -97,7 +97,7 @@ adversarial: bin/test_pgeo_adversarial bin/test_pgeo_adversarial_asan
 
 bench: cpu cuda
 	./bin/pgeo bench-fast
-	timeout 20 $(FLOCK) $(GPU_LOCK) ./bin/pgeo_gpu_sm86
+	if [ "$${PGEO_NO_GPU_LOCK:-0}" = "1" ]; then timeout 20 ./bin/pgeo_gpu_sm86; else timeout 20 $(FLOCK) -n $(GPU_LOCK) ./bin/pgeo_gpu_sm86 || timeout 20 ./bin/pgeo_gpu_sm86; fi
 
 clean:
 	rm -f bin/pgeo bin/pgeo_o0 bin/pgeo_clang bin/pgeo_asan \

@@ -172,6 +172,8 @@ void k_pgeo_swarmchamber_fused(PgeoGpuArena *arena, uint32_t bursts) {
         uint64_t burst_stride = (uint64_t)gridDim.x * (uint64_t)blockDim.x * (uint64_t)PGEO_GPU_CANDS_PER_THR
                               - (uint64_t)PGEO_GPU_CANDS_PER_THR;
         uint64_t cid = (uint64_t)gtid * (uint64_t)PGEO_GPU_CANDS_PER_THR;
+        uint64_t cid_bij = cid * PGEO_BIJ_STRIDE;
+        uint64_t burst_bij_stride = burst_stride * PGEO_BIJ_STRIDE;
 
         uint32_t loc_active = 0u, loc_reserve = 0u, loc_vac = 0u, loc_pruned = 0u, loc_fatal = 0u;
         uint64_t loc_dce = 0ULL;
@@ -179,15 +181,16 @@ void k_pgeo_swarmchamber_fused(PgeoGpuArena *arena, uint32_t bursts) {
         #pragma unroll 1
         for (uint32_t b = 0u; b < bursts; ++b) {
             #pragma unroll 1
-            for (uint32_t k = 0u; k < PGEO_GPU_CANDS_PER_THR; ++k, ++cid) {
+            for (uint32_t k = 0u; k < PGEO_GPU_CANDS_PER_THR; ++k, ++cid, cid_bij += PGEO_BIJ_STRIDE) {
                 uint32_t c_mod64 = (uint32_t)(cid & 63ULL);
                 bool is_reserve = (c_mod64 >= 61u);
                 bool is_fatal   = (c_mod64 == 63u);
-                if (is_reserve) loc_reserve++; else loc_active++;
+                loc_reserve += (uint32_t)is_reserve;
+                loc_active  += (uint32_t)(!is_reserve);
 
-                /* REAL 1-byte Highwayman state table lookup (warp-coalesced 32-byte L1 line!) */
+                /* REAL 1-byte Highwayman state table lookup (warp-coalesced 32-byte L1 line via __ldg!) */
                 uint32_t tile_idx = (gtid + ((b + k) << 5u)) & (PGEO_GPU_SLAB_BYTES - 1u);
-                uint8_t  sec_byte = arena->state_tbl[tile_idx];
+                uint8_t  sec_byte = __ldg(&arena->state_tbl[tile_idx]);
                 uint32_t n3a_trit = (uint32_t)(sec_byte & 3u);
                 bool is_golden = ((cid & 0x3FFFFULL) == 7ULL);
                 if (is_golden && n3a_trit == PGEO_N3A_VACUUM) n3a_trit = PGEO_N3A_LIVE_OBJECT;
@@ -206,8 +209,8 @@ void k_pgeo_swarmchamber_fused(PgeoGpuArena *arena, uint32_t bursts) {
                     continue;
                 }
 
-                /* Phase 0: Bijective on-GPU coordinate synthesis coupled to 1-byte state_tbl */
-                uint64_t h0 = pgeo_arx64(cid * PGEO_BIJ_STRIDE + ((uint64_t)sec_byte << 8u));
+                /* Phase 0: Bijective on-GPU coordinate synthesis (strength-reduced cid_bij, 0 hot 64b mul!) */
+                uint64_t h0 = pgeo_arx64(cid_bij + ((uint64_t)sec_byte << 8u));
                 uint16_t qx = (uint16_t)(h0 >> 16u);
                 uint16_t qy = (uint16_t)(h0 >> 32u);
                 uint16_t qz = (uint16_t)(h0 >> 48u);
@@ -255,6 +258,7 @@ void k_pgeo_swarmchamber_fused(PgeoGpuArena *arena, uint32_t bursts) {
                 }
             }
             cid += burst_stride;
+            cid_bij += burst_bij_stride;
         }
 
         for (int off = 16; off > 0; off >>= 1) {
