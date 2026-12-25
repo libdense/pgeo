@@ -5,7 +5,7 @@ CCBIN   ?= clang-14
 LEAN    ?= lean
 NODE    ?= node
 FLOCK   ?= flock
-GLEAN   ?= /home/meganerd/colony-workflows/glean/.build/toolchain/bin/glean
+GLEAN   ?= $(HOME)/colony-workflows/glean/.build/toolchain/bin/glean
 GPU_LOCK := /dev/shm/colony_rtx3070_gpu.lock
 
 CFLAGS_COMMON := -std=c11 -Iinclude -Ibuild -ffp-contract=off -Wall -Wextra -Werror
@@ -13,7 +13,7 @@ CFLAGS_O3     := $(CFLAGS_COMMON) -O3
 CFLAGS_O0     := $(CFLAGS_COMMON) -O0
 CFLAGS_ASAN   := $(CFLAGS_COMMON) -O1 -g -fsanitize=address,undefined -static-libasan -fno-omit-frame-pointer
 
-WASM_FLAGS := --target=wasm32 -O3 -msimd128 -mbulk-memory -fno-builtin -nostdlib \
+WASM_FLAGS := --target=wasm32 -Os -msimd128 -mbulk-memory -fno-builtin -nostdlib \
               -ffp-contract=off -Wall -Wextra -Werror -Iinclude -Ibuild \
               -Wl,--no-entry -Wl,--export-dynamic -Wl,--gc-sections -Wl,--strip-all
 
@@ -97,7 +97,7 @@ adversarial: bin/test_pgeo_adversarial bin/test_pgeo_adversarial_asan
 
 bench: cpu cuda
 	./bin/pgeo bench-fast
-	timeout 30 $(FLOCK) $(GPU_LOCK) ./bin/pgeo_gpu_sm86
+	timeout 20 $(FLOCK) $(GPU_LOCK) ./bin/pgeo_gpu_sm86
 
 clean:
 	rm -f bin/pgeo bin/pgeo_o0 bin/pgeo_clang bin/pgeo_asan \

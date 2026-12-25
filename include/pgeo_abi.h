@@ -689,7 +689,9 @@ PGEO_HD void pgeo_encode_3shift(int32_t lat_u7, int32_t lon_u7, int32_t alt_cm,
  * ============================================================================ */
 
 PGEO_HD uint64_t pgeo_zeck_encode(uint64_t v, uint8_t *nbits_out) {
-    uint64_t n = v + 1ULL;
+    /* Clamp to max 63-bit Zeckendorf value (F_64 - 2) so v + 1 never overflows or truncates */
+    const uint64_t max_v = 10610209857721ULL;
+    uint64_t n = (v >= max_v) ? (max_v + 1ULL) : (v + 1ULL);
     uint64_t a = 1ULL, b = 2ULL;
     uint32_t top = 0u;
     while (b <= n && top < 61u) {
@@ -873,12 +875,14 @@ PGEO_HD uint64_t pgeo_chordal_dist_cm(int32_t lat1, int32_t lon1, int32_t alt1,
     return pgeo_isqrt64(sq);
 }
 
-/* Antimeridian-safe planar/octahedral Manhattan lower-bound distance in cm (fast Tier-0 pre-filter) */
+/* Antimeridian- & pole-safe 3D chordal lower-bound distance in cm (globally valid up to antipodes).
+ * Since chord >= 2*R_min*sin(dlat/2) >= (2*R_min / 1.8e9)*dlat ~= 0.70655*dlat,
+ * (dlat * 11) >> 4 == 0.6875*dlat is a strict zero-division global lower bound even pole-to-pole. */
 PGEO_HD uint64_t pgeo_octahedral_lb_cm(int32_t lat1, int32_t lon1, int32_t alt1,
                                        int32_t lat2, int32_t lon2, int32_t alt2) {
     int64_t dlat = (int64_t)lat1 - (int64_t)lat2;
     if (dlat < 0LL) dlat = -dlat;
-    uint64_t lat_cm = (uint64_t)dlat;
+    uint64_t lat_cm = ((uint64_t)dlat * 11ULL) >> 4u;
     int64_t dalt = (int64_t)alt1 - (int64_t)alt2;
     if (dalt < 0LL) dalt = -dalt;
     uint64_t alt_cm = (uint64_t)dalt;

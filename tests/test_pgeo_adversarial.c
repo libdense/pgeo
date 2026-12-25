@@ -412,6 +412,85 @@ static bool test_radius_and_knn_exact_recall(void) {
     return strictly_closer < 8u;
 }
 
+static bool test_c2_antipodal_lb_epoch_wrap_zeck_and_rewind_tamper(void) {
+    /* 1. Pole-to-pole & antipodal chordal lower-bound soundness (no false pruning) */
+    uint64_t np_sp_dist = pgeo_chordal_dist_cm(900000000, 0, -1200000, -900000000, 0, -1200000);
+    uint64_t np_sp_lb   = pgeo_octahedral_lb_cm(900000000, 0, -1200000, -900000000, 0, -1200000);
+    if (np_sp_lb > np_sp_dist) return false;
+
+    pgeo_vault_init(&g_adv_vault);
+    PgeoParticle16 sp;
+    sp.lat_u7 = -900000000; sp.lon_u7 = 0; sp.alt_cm = 0;
+    sp.obj_id = 99u; sp.t_epoch8 = 0u; sp.regime_flags = (uint8_t)PGEO_N3A_LIVE_OBJECT;
+    if (pgeo_vault_insert(&g_adv_vault, &sp, NULL) != PGEO_OK) return false;
+    uint64_t exact_d = pgeo_chordal_dist_cm(900000000, 0, 0, -900000000, 0, 0);
+    uint32_t hits = pgeo_vault_radius_query(&g_adv_vault, 900000000, 0, 0, exact_d, NULL, 0u);
+    if (hits != 1u) return false;
+    /* Second identical count query exercises L1 seal memoization */
+    uint32_t hits_memo = pgeo_vault_radius_query(&g_adv_vault, 900000000, 0, 0, exact_d, NULL, 0u);
+    if (hits_memo != 1u) return false;
+
+    /* 2. HWM1 64-bit & Bus32 16-bit epoch wrap-around (UINT64_MAX -> 0, UINT16_MAX -> 0) */
+    g_adv_vault.last_hwm_epoch = 0xFFFFFFFFFFFFFFFFULL;
+    PgeoHwm1Frame64 req, resp;
+    memset(&req, 0, sizeof(req));
+    req.op = PGEO_OP_MDL; req.flags = PGEO_N3A_LIVE_OBJECT;
+    req.arg0 = 129ULL; req.arg1 = 64ULL;
+    pgeo_hwm1_seal(&req, PGEO_KIND_REQ, 0ULL, PGEO_DEFAULT_K0, PGEO_DEFAULT_K1);
+    if (pgeo_vault_dispatch_hwm1(&g_adv_vault, &req, &resp, PGEO_DEFAULT_K0, PGEO_DEFAULT_K1) != PGEO_OK) {
+        return false;
+    }
+    uint64_t cli_ep = 0xFFFFFFFFFFFFFFFFULL;
+    if (!pgeo_hwm1_verify(&resp, PGEO_KIND_RESP, &cli_ep, PGEO_DEFAULT_K0, PGEO_DEFAULT_K1)) return false;
+    if (cli_ep != 0ULL || g_adv_vault.last_hwm_epoch != 0ULL) return false;
+
+    uint16_t srv_ep16 = 0xFFFFu, cli_ep16 = 0xFFFFu;
+    PgeoBusFrame32 breq, bresp;
+    memset(&breq, 0, sizeof(breq));
+    breq.arg0 = 129ULL; breq.arg1 = 64ULL;
+    pgeo_bus32_seal(&breq, PGEO_OP_MDL, (uint8_t)PGEO_N3A_LIVE_OBJECT, 0u, PGEO_DEFAULT_K0, PGEO_DEFAULT_K1);
+    if (pgeo_vault_dispatch_bus32(&g_adv_vault, &breq, &bresp, &srv_ep16, PGEO_DEFAULT_K0, PGEO_DEFAULT_K1) != PGEO_OK) {
+        return false;
+    }
+    if (!pgeo_bus32_verify(&bresp, &cli_ep16, PGEO_DEFAULT_K0, PGEO_DEFAULT_K1) || cli_ep16 != 0u) return false;
+
+    /* 3. Zeckendorf UINT64_MAX overflow guard */
+    uint8_t nb = 0u, cb = 0u;
+    uint64_t zmax = pgeo_zeck_encode(0xFFFFFFFFFFFFFFFFULL, &nb);
+    uint64_t zdec = pgeo_zeck_decode(zmax, &cb);
+    if (nb == 0u || cb != nb || zdec != 10610209857721ULL) return false;
+
+    /* 4. Geofence inverted altitude rejection & deterministic MAC with dirty unused vertices */
+    PgeoGeofence64 bad_g;
+    memset(&bad_g, 0, sizeof(bad_g));
+    bad_g.nverts = 3u;
+    bad_g.min_alt_cm = 5000;
+    bad_g.max_alt_cm = 1000;
+    if (pgeo_vault_add_geofence(&g_adv_vault, &bad_g, NULL) != PGEO_ERR_RANGE) return false;
+
+    PgeoGeofence64 g_clean, g_dirty;
+    memset(&g_clean, 0, sizeof(g_clean));
+    g_clean.v_lat[0] = 0; g_clean.v_lon[0] = 0;
+    g_clean.v_lat[1] = 0; g_clean.v_lon[1] = 1000000;
+    g_clean.v_lat[2] = 1000000; g_clean.v_lon[2] = 0;
+    g_clean.min_alt_cm = 0; g_clean.max_alt_cm = 1000; g_clean.nverts = 3u; g_clean.fence_id = 5u;
+    g_dirty = g_clean;
+    g_dirty.v_lat[4] = 1234567; g_dirty.v_lon[5] = -7654321;
+    uint32_t fi0 = 0u, fi1 = 0u;
+    if (pgeo_vault_add_geofence(&g_adv_vault, &g_clean, &fi0) != PGEO_OK) return false;
+    if (pgeo_vault_add_geofence(&g_adv_vault, &g_dirty, &fi1) != PGEO_OK) return false;
+    if (g_adv_vault.fences[fi0].mac32 != g_adv_vault.fences[fi1].mac32) return false;
+
+    /* 5. Rewind fail-closed on tampered l1_seal BEFORE any state mutation */
+    uint64_t orig_seal = g_adv_vault.l1_seal;
+    uint32_t orig_wal  = g_adv_vault.wal_depth;
+    g_adv_vault.l1_seal ^= 1ULL;
+    int trc = pgeo_vault_rewind(&g_adv_vault, 1u);
+    g_adv_vault.l1_seal = orig_seal;
+    if (trc != PGEO_ERR_HWM1_AUTH || g_adv_vault.wal_depth != orig_wal) return false;
+    return pgeo_vault_rewind(&g_adv_vault, 1u) == PGEO_OK;
+}
+
 int main(void) {
     check_gate("pass_h_128_128_tamper_catch", test_pass_h_128_tamper());
     check_gate("hwm1_512_and_bus32_256_tamper_and_replay", test_hwm1_512_and_bus32_256_tamper());
@@ -423,6 +502,7 @@ int main(void) {
     check_gate("n5_rewind_digest_zero_and_wal_overflow_safety", test_n5_rewind_and_wal_overflow_safety());
     check_gate("hutter_2x_mdl_64_64_dummy_reject", test_hutter_2x_mdl_64_dummy());
     check_gate("radius_and_knn_exact_recall_and_vacuum_skip", test_radius_and_knn_exact_recall());
+    check_gate("c2_antipodal_lb_epoch_wrap_zeck_rewind_tamper", test_c2_antipodal_lb_epoch_wrap_zeck_and_rewind_tamper());
 
     uint64_t parity = pgeo_parity_digest(1024u);
     printf("adversarial_summary passed=%d failed=%d parity=0x%016llx\n%s\n",

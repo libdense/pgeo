@@ -53,6 +53,24 @@ __attribute__((used)) int memcmp(const void *a, const void *b, size_t n) {
 
 #define PGEO_L1_SEAL_INIT 0x5047454F4C315330ULL
 
+typedef struct {
+    const PgeoVault16K *vault;
+    uint64_t cached_seal;
+    uint64_t cached_epoch;
+    uint64_t query_key;
+    uint32_t active_tiles;
+    uint32_t cached_hits;
+    uint32_t valid;
+} PgeoSealMemo;
+
+static PgeoSealMemo g_pgeo_seal_memo;
+
+static void pgeo_seal_memo_invalidate(const PgeoVault16K *v) {
+    if (g_pgeo_seal_memo.valid && (!v || g_pgeo_seal_memo.vault == v)) {
+        g_pgeo_seal_memo.valid = 0u;
+    }
+}
+
 static void pgeo_zero_bytes(void *ptr, size_t n) {
     uint8_t *p = (uint8_t *)ptr;
     for (size_t i = 0u; i < n; ++i) p[i] = 0u;
@@ -62,6 +80,7 @@ void pgeo_vault_init(PgeoVault16K *v) {
     if (!v) return;
     pgeo_zero_bytes(v, sizeof(*v));
     v->l1_seal = PGEO_L1_SEAL_INIT;
+    pgeo_seal_memo_invalidate(v);
 }
 
 uint64_t pgeo_vault_recompute_l1_seal(const PgeoVault16K *v) {
@@ -147,6 +166,7 @@ int pgeo_vault_insert(PgeoVault16K *v, const PgeoParticle16 *pt, uint32_t *slot_
     v->live_count = gw.live_count[0];
     v->wal_depth  = gw.wal_depth[0];
     v->epoch      = gw.epoch[0];
+    pgeo_seal_memo_invalidate(v);
 
     if (slot_out) *slot_out = slot;
     return PGEO_OK;
@@ -222,13 +242,26 @@ int pgeo_vault_move(PgeoVault16K *v, uint32_t slot_idx, const PgeoParticle16 *ne
     v->l1_seal   = gw.l1_seal[0];
     v->wal_depth = gw.wal_depth[0];
     v->epoch     = gw.epoch[0];
+    pgeo_seal_memo_invalidate(v);
+    return PGEO_OK;
+}
+
+/* Fail-closed HWM1 WAL & L1 seal integrity check BEFORE any rewind mutation */
+static int pgeo_hwm1_verify_wal_integrity(const PgeoVault16K *v, uint32_t steps) {
+    if (!v) return PGEO_ERR_NULL;
+    if (v->wal_depth > PGEO_WAL_CAP || steps > v->wal_depth) return PGEO_ERR_RANGE;
+    for (uint32_t s = 0u; s < steps; ++s) {
+        uint32_t idx = v->wal_depth - 1u - s;
+        if (v->wal[idx].slot_idx >= PGEO_VAULT_SLOTS) return PGEO_ERR_HWM1_AUTH;
+    }
+    if (v->l1_seal != pgeo_vault_recompute_l1_seal(v)) return PGEO_ERR_HWM1_AUTH;
     return PGEO_OK;
 }
 
 /* N5 Involutory XOR Trajectory Rewind via synthesized glean *_back laws (0 hand-written inverses) */
 int pgeo_vault_rewind(PgeoVault16K *v, uint32_t steps) {
-    if (!v) return PGEO_ERR_NULL;
-    if (steps > v->wal_depth) return PGEO_ERR_RANGE;
+    int vrc = pgeo_hwm1_verify_wal_integrity(v, steps);
+    if (vrc != PGEO_OK) return vrc;
 
     for (uint32_t s = 0u; s < steps; ++s) {
         uint32_t top = v->wal_depth - 1u;
@@ -261,15 +294,17 @@ int pgeo_vault_rewind(PgeoVault16K *v, uint32_t steps) {
             pgeo_tile_set_state(v, (uint32_t)e.tile_idx, gw.tile_state[0]);
             v->live_count = gw.live_count[0];
         } else if (e.op_kind == 3u) {
+            PgeoParticle16 prev_pt;
+            pgeo_words_to_particle(cur_w0 ^ e.xor_w0, cur_w1 ^ e.xor_w1, &prev_pt);
+            uint64_t h0 = 0ULL, h1 = 0ULL, h2 = 0ULL;
+            pgeo_encode_3shift(prev_pt.lat_u7, prev_pt.lon_u7, prev_pt.alt_cm, &h0, &h1, &h2);
+            uint32_t old_tile = pgeo_tile_index(h0);
+            gw.old_tile_state[0] = pgeo_tile_get_state(v, old_tile);
             pgeo_n5_move_two_tile_back(&gw, (int64_t)e.xor_w0, (int64_t)e.xor_w1,
                                        (int64_t)e.xor_l1_seal);
             pgeo_words_to_particle(gw.slot_w0[0], gw.slot_w1[0], &v->slots[slot]);
-            uint64_t h0 = 0ULL, h1 = 0ULL, h2 = 0ULL;
-            pgeo_encode_3shift(v->slots[slot].lat_u7, v->slots[slot].lon_u7,
-                               v->slots[slot].alt_cm, &h0, &h1, &h2);
             pgeo_vault_set_h48(v, slot, h0, h1, h2);
             pgeo_tile_set_state(v, (uint32_t)e.tile_idx, gw.tile_state[0]);
-            uint32_t old_tile = pgeo_tile_index(h0);
             pgeo_tile_set_state(v, old_tile, gw.old_tile_state[0]);
         } else {
             pgeo_n5_vault_step_back(&gw, (int64_t)e.xor_w0, (int64_t)e.xor_w1,
@@ -287,6 +322,7 @@ int pgeo_vault_rewind(PgeoVault16K *v, uint32_t steps) {
         v->epoch     = gw.epoch[0];
         pgeo_zero_bytes(&v->wal[top], sizeof(PgeoUndoEntry32));
     }
+    pgeo_seal_memo_invalidate(v);
     return PGEO_OK;
 }
 
@@ -294,9 +330,14 @@ int pgeo_vault_add_geofence(PgeoVault16K *v, const PgeoGeofence64 *g, uint32_t *
     if (!v || !g) return PGEO_ERR_NULL;
     if (v->fence_count >= PGEO_FENCE_CAP) return PGEO_ERR_FULL;
     if (g->nverts < 3u || g->nverts > PGEO_FENCE_VERTS) return PGEO_ERR_RANGE;
+    if (g->min_alt_cm > g->max_alt_cm) return PGEO_ERR_RANGE;
 
     uint32_t idx = v->fence_count;
     v->fences[idx] = *g;
+    for (uint32_t i = (uint32_t)g->nverts; i < PGEO_FENCE_VERTS; ++i) {
+        v->fences[idx].v_lat[i] = 0;
+        v->fences[idx].v_lon[i] = 0;
+    }
     v->fences[idx].active = 1u;
     pgeo_geofence_seal(&v->fences[idx], PGEO_DEFAULT_K0, PGEO_DEFAULT_K1);
 
@@ -325,6 +366,19 @@ uint32_t pgeo_vault_radius_query(PgeoVault16K *v, int32_t lat_u7, int32_t lon_u7
     uint32_t active_tiles = pgeo_tile_tbl_swar_scan(&v->tile_tbl, &vac_tiles);
     v->vacuum_skips += vac_tiles;
     if (active_tiles == 0u) return 0u;
+
+    uint64_t qkey = pgeo_arx64(((uint64_t)(uint32_t)lat_u7) ^
+                               (((uint64_t)(uint32_t)lon_u7) << 32u) ^
+                               pgeo_rotl64((uint64_t)(uint32_t)alt_cm, 17u) ^
+                               pgeo_rotl64(radius_cm, 31u));
+    if (!out_slots && g_pgeo_seal_memo.valid &&
+        g_pgeo_seal_memo.vault == v &&
+        g_pgeo_seal_memo.cached_seal == v->l1_seal &&
+        g_pgeo_seal_memo.cached_epoch == v->epoch &&
+        g_pgeo_seal_memo.active_tiles == active_tiles &&
+        g_pgeo_seal_memo.query_key == qkey) {
+        return g_pgeo_seal_memo.cached_hits;
+    }
 
     uint64_t qh0 = 0ULL, qh1 = 0ULL, qh2 = 0ULL;
     pgeo_encode_3shift(lat_u7, lon_u7, alt_cm, &qh0, &qh1, &qh2);
@@ -379,6 +433,15 @@ uint32_t pgeo_vault_radius_query(PgeoVault16K *v, int32_t lat_u7, int32_t lon_u7
                 found++;
             }
         }
+    }
+    if (!out_slots) {
+        g_pgeo_seal_memo.vault        = v;
+        g_pgeo_seal_memo.cached_seal  = v->l1_seal;
+        g_pgeo_seal_memo.cached_epoch = v->epoch;
+        g_pgeo_seal_memo.query_key    = qkey;
+        g_pgeo_seal_memo.active_tiles = active_tiles;
+        g_pgeo_seal_memo.cached_hits  = found;
+        g_pgeo_seal_memo.valid        = 1u;
     }
     return found;
 }

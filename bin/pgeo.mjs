@@ -99,6 +99,14 @@ function hex48(bi) {
   return "0x" + u.toString(16).padStart(12, "0");
 }
 
+function verifyHwm1Frame(bytes, bodyLen, gotMacLo, gotMacHi, k0, k1) {
+  const expMac = hwm1Mac64(bytes, bodyLen, k0, k1);
+  return (
+    gotMacLo === Number(expMac & 0xffffffffn) &&
+    gotMacHi === Number((expMac >> 32n) & 0xffffffffn)
+  );
+}
+
 class Hwm1WasmSession {
   constructor(ex) {
     this.ex = ex;
@@ -119,7 +127,7 @@ class Hwm1WasmSession {
     const dv = new DataView(this.mem.buffer);
     const u8 = new Uint8Array(this.mem.buffer);
 
-    this.ep64 += 1n;
+    this.ep64 = (this.ep64 + 1n) & MASK64;
     dv.setUint32(inPtr + 0, PGEO_MAGIC_HWM1, true);
     dv.setUint32(inPtr + 4, PGEO_KIND_REQ, true);
     dv.setBigUint64(inPtr + 8, this.ep64, true);
@@ -141,13 +149,11 @@ class Hwm1WasmSession {
     const outEpoch = dv.getBigUint64(outPtr + 8, true);
     const outMacLo = dv.getUint32(outPtr + 56, true);
     const outMacHi = dv.getUint32(outPtr + 60, true);
-    const expMac = hwm1Mac64(u8.subarray(outPtr, outPtr + 56), 56, PGEO_DEFAULT_K0, PGEO_DEFAULT_K1);
     if (
       outMagic !== PGEO_MAGIC_HWM1 ||
       outKind !== PGEO_KIND_RESP ||
       outEpoch !== this.ep64 ||
-      outMacLo !== Number(expMac & 0xffffffffn) ||
-      outMacHi !== Number((expMac >> 32n) & 0xffffffffn)
+      !verifyHwm1Frame(u8.subarray(outPtr, outPtr + 56), 56, outMacLo, outMacHi, PGEO_DEFAULT_K0, PGEO_DEFAULT_K1)
     ) {
       throw new Error("HWM1 outbound MAC verification failed");
     }
@@ -183,12 +189,10 @@ class Hwm1WasmSession {
     const outEp = dv.getUint16(outPtr + 6, true);
     const outMacLo = dv.getUint32(outPtr + 24, true);
     const outMacHi = dv.getUint32(outPtr + 28, true);
-    const expMac = hwm1Mac64(u8.subarray(outPtr, outPtr + 24), 24, PGEO_DEFAULT_K0, PGEO_DEFAULT_K1);
     if (
       outMagic !== PGEO_MAGIC_HWM1 ||
       outEp !== this.ep16 ||
-      outMacLo !== Number(expMac & 0xffffffffn) ||
-      outMacHi !== Number((expMac >> 32n) & 0xffffffffn)
+      !verifyHwm1Frame(u8.subarray(outPtr, outPtr + 24), 24, outMacLo, outMacHi, PGEO_DEFAULT_K0, PGEO_DEFAULT_K1)
     ) {
       throw new Error("Bus32 outbound MAC verification failed");
     }

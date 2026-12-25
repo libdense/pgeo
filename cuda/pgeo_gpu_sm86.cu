@@ -482,9 +482,10 @@ static int pgeo_run_gpu_campaign(PgeoGpuArena *d_arena, cudaStream_t stream,
         return PGEO_ERR_HWM1_AUTH;
     }
 
-    uint32_t route = pgeo_decide_bus(sizeof(PgeoGpuArena),
-                                     bursts * PGEO_GPU_BLOCKS * PGEO_GPU_THREADS * PGEO_GPU_CANDS_PER_THR,
-                                     in_req->flags & 3u);
+    uint64_t total_batch64 = (uint64_t)bursts * (uint64_t)PGEO_GPU_BLOCKS *
+                             (uint64_t)PGEO_GPU_THREADS * (uint64_t)PGEO_GPU_CANDS_PER_THR;
+    uint32_t total_batch32 = (total_batch64 > 0xFFFFFFFFULL) ? 0xFFFFFFFFu : (uint32_t)total_batch64;
+    uint32_t route = pgeo_decide_bus(sizeof(PgeoGpuArena), total_batch32, in_req->flags & 3u);
     if (route != PGEO_BUS_GPU_BATCH) return PGEO_ERR_RANGE;
 
     /* Upload signed HWM1 request frame for GPU-side fail-closed verification */
